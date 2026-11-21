@@ -609,6 +609,20 @@
               </div>
               <input type="range" id="mouseSens" min="0.05" max="0.60" step="0.01" value="0.18" oninput="onMouseSensInput()">
             </div>
+
+            <div class="slider-field">
+              <div class="field-top">
+                <label for="hwMoveInterval">Cadência de Controle HTTP (/servo)</label>
+                <span class="mono-val" id="hwMoveIntervalVal">35 ms (28.6 Hz)</span>
+              </div>
+              <input type="range" id="hwMoveInterval" min="10" max="100" step="1" value="35" oninput="onHwMoveIntervalInput(this.value)" onchange="onHwMoveIntervalChange(this.value)">
+              <div class="preset-chips" id="hwIntervalPresets">
+                <button type="button" class="preset-chip" data-ms="20" onclick="setHwMoveIntervalPreset(20)">20 ms (50 Hz)</button>
+                <button type="button" class="preset-chip active" data-ms="35" onclick="setHwMoveIntervalPreset(35)">35 ms (28 Hz)</button>
+                <button type="button" class="preset-chip" data-ms="50" onclick="setHwMoveIntervalPreset(50)">50 ms (20 Hz)</button>
+                <button type="button" class="preset-chip" data-ms="70" onclick="setHwMoveIntervalPreset(70)">70 ms (14 Hz)</button>
+              </div>
+            </div>
           </div>
 
           <!-- Auto-Fire Rules -->

@@ -611,7 +611,15 @@ class TurretHardwareClient:
             self._thread.start()
 
     def get_effective_move_interval(self) -> float:
-        return self._move_min_interval
+        with self._lock:
+            return self._move_min_interval
+
+    def set_move_interval_ms(self, interval_ms: int) -> int:
+        clamped = max(10, min(200, int(interval_ms)))
+        with self._lock:
+            self._move_min_interval = clamped / 1000.0
+        self._wakeup_event.set()
+        return clamped
 
     def set_state(
         self,
@@ -2532,6 +2540,10 @@ class AutoAimEngine:
                     self.reader.set_rotation(rot)
                     self._motion_prev_gray = None
                     self._motion_suppress_until = max(self._motion_suppress_until, now + 1.0)
+            if "hw_move_interval_ms" in cfg and cfg["hw_move_interval_ms"] is not None:
+                ms_val = max(10, min(200, int(round(float(cfg["hw_move_interval_ms"])))))
+                applied_ms = self.hardware.set_move_interval_ms(ms_val)
+                self.min_servo_interval = applied_ms / 1000.0
             if "resolution" in cfg and cfg["resolution"] is not None:
                 res_code = max(0, min(3, int(cfg["resolution"])))
                 if res_code != self.resolution or not self._res_explicit:

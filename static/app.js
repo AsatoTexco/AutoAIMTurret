@@ -1013,6 +1013,30 @@ function onTouchSensInput(val) {
   updateLabels();
 }
 
+function onHwMoveIntervalInput(val) {
+  const ms = Math.max(10, Math.min(100, parseInt(val, 10) || 35));
+  state.hwMoveIntervalMs = ms;
+  sf.moveIntervalMs = ms;
+  const elHwMs = document.getElementById('hwMoveInterval');
+  if (elHwMs) elHwMs.value = ms;
+  const hwInfo = document.getElementById('metaTransportInfo');
+  const manualBadge = document.getElementById('manualStatusBadge');
+  const elTag = document.getElementById('mPriorityTag');
+  if (hwInfo) hwInfo.textContent = `HTTP keep-alive (/servo + /cam) · ${ms} ms · Auto-Detach 500ms`;
+  if (manualBadge) manualBadge.textContent = `${ms} ms HTTP · Single-Flight`;
+  if (elTag) elTag.textContent = `0ms Prio · ${ms}ms Mov`;
+  updateLabels();
+}
+
+function onHwMoveIntervalChange(val) {
+  onHwMoveIntervalInput(val);
+  sendConfig({ hw_move_interval_ms: state.hwMoveIntervalMs });
+}
+
+function setHwMoveIntervalPreset(ms) {
+  onHwMoveIntervalChange(ms);
+}
+
 function initGimbalPad() {
   const pad = document.getElementById('gimbalPad');
   if (!pad) return;
@@ -1094,6 +1118,14 @@ function updateLabels() {
   if (tVal) tVal.textContent = `${state.touchAimSensitivity.toFixed(2)} °/px`;
   const gtVal = document.getElementById('gameTouchSensVal');
   if (gtVal) gtVal.textContent = `${state.touchAimSensitivity.toFixed(2)} °/px`;
+
+  const hwMs = Math.max(10, Math.min(200, Math.round(Number(state.hwMoveIntervalMs || 35))));
+  const hwHz = 1000 / hwMs;
+  const hwValEl = document.getElementById('hwMoveIntervalVal');
+  if (hwValEl) hwValEl.textContent = `${hwMs} ms (${hwHz.toFixed(1)} Hz)`;
+  document.querySelectorAll('#hwIntervalPresets .preset-chip').forEach((btn) => {
+    btn.classList.toggle('active', parseInt(btn.dataset.ms, 10) === hwMs);
+  });
 
   document.querySelectorAll('#ecoDelayPresets .preset-chip').forEach((btn) => {
     btn.classList.toggle('active', parseInt(btn.dataset.delay, 10) === delayVal);
@@ -1466,6 +1498,7 @@ async function sendConfig(extra = {}) {
     invert_x: state.invertX,
     invert_y: state.invertY,
     rotation: state.rotation,
+    hw_move_interval_ms: state.hwMoveIntervalMs,
     ...extra,
   };
 
@@ -1815,9 +1848,16 @@ function applyStatus(s) {
       document.getElementById('mFrameRes').textContent = vidFpsInfo;
     }
 
-    if (typeof s.hw_move_interval_ms === 'number' && s.hw_move_interval_ms >= 10) {
+    if (
+      typeof s.hw_move_interval_ms === 'number' &&
+      s.hw_move_interval_ms >= 10 &&
+      (!state.initialized || performance.now() - state.lastConfigSentAt > 1200)
+    ) {
       state.hwMoveIntervalMs = s.hw_move_interval_ms;
       sf.moveIntervalMs = s.hw_move_interval_ms;
+      const elHwMs = document.getElementById('hwMoveInterval');
+      if (elHwMs) elHwMs.value = s.hw_move_interval_ms;
+      updateLabels();
     }
     if (typeof s.hw_last_payload === 'string' && s.hw_last_payload) {
       state.hwLastPayload = s.hw_last_payload;
@@ -1970,6 +2010,8 @@ function applyStatus(s) {
       document.getElementById('mouseSens').value = state.mouseSensitivity;
       document.getElementById('joySens').value = state.joystickSpeedDegPerSec;
       document.getElementById('touchSens').value = state.touchAimSensitivity;
+      const elHwMs = document.getElementById('hwMoveInterval');
+      if (elHwMs) elHwMs.value = state.hwMoveIntervalMs;
 
       const fireOut =
         state.autoFireLaser && state.autoFireLed ? 'both' : state.autoFireLed ? 'led' : 'laser';
