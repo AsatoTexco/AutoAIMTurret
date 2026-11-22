@@ -114,13 +114,32 @@ CAM_GAIN_OPTIONS = {
     5: "64x",
 }
 
-DEFAULT_CAM_RES = 1
+SERVO_MIN_US = 500
+SERVO_MAX_US = 2400
+SERVO_CENTER_US = 1450
+
+
+def deg_to_us(deg: float) -> int:
+    clamped = max(0.0, min(180.0, float(deg)))
+    return int(round(SERVO_MIN_US + (clamped * (SERVO_MAX_US - SERVO_MIN_US)) / 180.0))
+
+
+def us_to_deg(us: int) -> float:
+    clamped = max(SERVO_MIN_US, min(SERVO_MAX_US, int(us)))
+    return ((clamped - SERVO_MIN_US) * 180.0) / float(SERVO_MAX_US - SERVO_MIN_US)
+
+
+DEFAULT_CAM_RES = 2
 DEFAULT_CAM_WIDE = True
-DEFAULT_CAM_QUAL = 16
-DEFAULT_CAM_BRI = 1
-DEFAULT_CAM_AE = 1
-DEFAULT_CAM_GAIN = 4
+DEFAULT_CAM_QUAL = 12
+DEFAULT_CAM_BRI = 0
+DEFAULT_CAM_AE = 0
+DEFAULT_CAM_SAT = -1
+DEFAULT_CAM_GAIN = 2
+DEFAULT_CAM_DENOISE = 4
 DEFAULT_CAM_NIGHT = False
+DEFAULT_SERVO_SMOOTH = 1
+DEFAULT_SERVO_IDLE = 3000
 
 
 def infer_resolution_mode(width: int, height: int) -> Tuple[int, bool]:
@@ -540,8 +559,8 @@ class TurretHardwareClient:
           force_failsafe() so laser/flash never stay stuck ON.
     """
 
-    HTTP_MAX_QUERY_CHARS = 95
-    HTTP_MOVE_MIN_INTERVAL_S = 0.035
+    HTTP_MAX_QUERY_CHARS = 120
+    HTTP_MOVE_MIN_INTERVAL_S = 0.020
 
     def __init__(
         self,
@@ -565,33 +584,41 @@ class TurretHardwareClient:
         self._session.mount("https://", adapter)
         self._session.headers.update({"Connection": "keep-alive"})
 
-        # Real-time /servo targets & last-sent values
-        self._target_x: int = 90
-        self._target_y: int = 90
+        # Real-time /servo targets & last-sent values (1 µs MCPWM sub-degree precision)
+        self._target_xu: int = SERVO_CENTER_US
+        self._target_yu: int = SERVO_CENTER_US
         self._target_led: bool = False
         self._target_laser: bool = False
 
-        self._sent_x: Optional[int] = None
-        self._sent_y: Optional[int] = None
+        self._sent_xu: Optional[int] = None
+        self._sent_yu: Optional[int] = None
         self._sent_led: Optional[bool] = None
         self._sent_laser: Optional[bool] = None
 
-        # Eventual /cam targets & last-sent values
+        # Eventual /cam targets & last-sent values (OV3660 ISP + MCPWM servo tuning)
         self._target_cam_res: Optional[int] = None
         self._target_cam_wide: Optional[bool] = None
         self._target_cam_qual: Optional[int] = None
         self._target_cam_bri: Optional[int] = None
         self._target_cam_ae: Optional[int] = None
+        self._target_cam_sat: Optional[int] = None
         self._target_cam_gain: Optional[int] = None
+        self._target_cam_denoise: Optional[int] = None
         self._target_cam_night: Optional[bool] = None
+        self._target_servo_smooth: Optional[int] = None
+        self._target_servo_idle: Optional[int] = None
 
         self._sent_cam_res: Optional[int] = None
         self._sent_cam_wide: Optional[bool] = None
         self._sent_cam_qual: Optional[int] = None
         self._sent_cam_bri: Optional[int] = None
         self._sent_cam_ae: Optional[int] = None
+        self._sent_cam_sat: Optional[int] = None
         self._sent_cam_gain: Optional[int] = None
+        self._sent_cam_denoise: Optional[int] = None
         self._sent_cam_night: Optional[bool] = None
+        self._sent_servo_smooth: Optional[int] = None
+        self._sent_servo_idle: Optional[int] = None
 
         self._last_send_monotonic: float = 0.0
         self._last_rtt_ms: float = 0.0
@@ -599,7 +626,7 @@ class TurretHardwareClient:
         self._last_url: str = ""
         self._last_payload: str = ""
         self._last_cam_payload: str = ""
-        self._pose_history: List[Tuple[float, int, int]] = [(time.time(), 90, 90)]
+        self._pose_history: List[Tuple[float, float, float]] = [(time.time(), 90.0, 90.0)]
 
         self._thread = threading.Thread(target=self._worker_loop, daemon=True, name="TurretControl")
 
@@ -631,14 +658,14 @@ class TurretHardwareClient:
         changed = False
         with self._lock:
             if x is not None:
-                ix = max(0, min(180, int(round(x))))
-                if ix != self._target_x or ix != self._sent_x:
-                    self._target_x = ix
+                ixu = deg_to_us(x)
+                if ixu != self._target_xu or ixu != self._sent_xu:
+                    self._target_xu = ixu
                     changed = True
             if y is not None:
-                iy = max(0, min(180, int(round(y))))
-                if iy != self._target_y or iy != self._sent_y:
-                    self._target_y = iy
+                iyu = deg_to_us(y)
+                if iyu != self._target_yu or iyu != self._sent_yu:
+                    self._target_yu = iyu
                     changed = True
             if led is not None:
                 bled = bool(led)
@@ -660,8 +687,12 @@ class TurretHardwareClient:
         qual: Optional[int] = None,
         bri: Optional[int] = None,
         ae: Optional[int] = None,
+        sat: Optional[int] = None,
         gain: Optional[int] = None,
+        denoise: Optional[int] = None,
         night: Optional[bool] = None,
+        smooth: Optional[int] = None,
+        idle: Optional[int] = None,
         force: bool = False,
     ) -> None:
         changed = False
@@ -701,6 +732,13 @@ class TurretHardwareClient:
                     if force:
                         self._sent_cam_ae = None
                     changed = True
+            if sat is not None:
+                isat = max(-2, min(2, int(sat)))
+                if force or isat != self._target_cam_sat or isat != self._sent_cam_sat:
+                    self._target_cam_sat = isat
+                    if force:
+                        self._sent_cam_sat = None
+                    changed = True
             if gain is not None:
                 igain = max(0, min(5, int(gain)))
                 if force or igain != self._target_cam_gain or igain != self._sent_cam_gain:
@@ -708,12 +746,33 @@ class TurretHardwareClient:
                     if force:
                         self._sent_cam_gain = None
                     changed = True
+            if denoise is not None:
+                idn = max(0, min(8, int(denoise)))
+                if force or idn != self._target_cam_denoise or idn != self._sent_cam_denoise:
+                    self._target_cam_denoise = idn
+                    if force:
+                        self._sent_cam_denoise = None
+                    changed = True
             if night is not None:
                 bnight = bool(night)
                 if force or bnight != self._target_cam_night or bnight != self._sent_cam_night:
                     self._target_cam_night = bnight
                     if force:
                         self._sent_cam_night = None
+                    changed = True
+            if smooth is not None:
+                ism = max(0, min(2, int(smooth)))
+                if force or ism != self._target_servo_smooth or ism != self._sent_servo_smooth:
+                    self._target_servo_smooth = ism
+                    if force:
+                        self._sent_servo_smooth = None
+                    changed = True
+            if idle is not None:
+                iidle = max(0, min(10000, int(idle)))
+                if force or iidle != self._target_servo_idle or iidle != self._sent_servo_idle:
+                    self._target_servo_idle = iidle
+                    if force:
+                        self._sent_servo_idle = None
                     changed = True
         if changed:
             self._wakeup_event.set()
@@ -729,10 +788,10 @@ class TurretHardwareClient:
 
     def center(self) -> None:
         with self._lock:
-            self._target_x = 90
-            self._target_y = 90
-            self._sent_x = None
-            self._sent_y = None
+            self._target_xu = SERVO_CENTER_US
+            self._target_yu = SERVO_CENTER_US
+            self._sent_xu = None
+            self._sent_yu = None
         self._wakeup_event.set()
 
     def force_failsafe(self) -> None:
@@ -761,13 +820,15 @@ class TurretHardwareClient:
         with self._lock:
             move_ms = int(round(self._move_min_interval * 1000.0))
             return {
-                "target_x": self._target_x,
-                "target_y": self._target_y,
+                "target_x": round(us_to_deg(self._target_xu), 1),
+                "target_y": round(us_to_deg(self._target_yu), 1),
+                "target_xu": self._target_xu,
+                "target_yu": self._target_yu,
                 "target_led": self._target_led,
                 "target_laser": self._target_laser,
                 "target_res": self._target_cam_res,
-                "sent_x": self._sent_x,
-                "sent_y": self._sent_y,
+                "sent_x": round(us_to_deg(self._sent_xu), 1) if self._sent_xu is not None else None,
+                "sent_y": round(us_to_deg(self._sent_yu), 1) if self._sent_yu is not None else None,
                 "sent_led": self._sent_led,
                 "sent_laser": self._sent_laser,
                 "sent_res": self._sent_cam_res,
@@ -800,19 +861,19 @@ class TurretHardwareClient:
     @classmethod
     def _build_servo_query(
         cls,
-        tx: int,
-        ty: int,
+        txu: int,
+        tyu: int,
         tled: bool,
         tlaser: bool,
-        sx: Optional[int],
-        sy: Optional[int],
+        sxu: Optional[int],
+        syu: Optional[int],
         sled: Optional[bool],
         slaser: Optional[bool],
     ) -> Tuple[str, bool, bool, bool]:
-        """Build optimal HTTP GET /servo query string (strictly <= 95 chars; x, y, led, laser only)."""
+        """Build optimal HTTP GET /servo query string (xu/yu in 1 µs MCPWM precision)."""
         led_i = 1 if tled else 0
         laser_i = 1 if tlaser else 0
-        angles_dirty = (sx is None) or (sy is None) or (tx != sx) or (ty != sy)
+        angles_dirty = (sxu is None) or (syu is None) or (txu != sxu) or (tyu != syu)
         led_dirty = (sled is None) or (tled != sled)
         laser_dirty = (slaser is None) or (tlaser != slaser)
 
@@ -822,7 +883,7 @@ class TurretHardwareClient:
         sent_laser = False
 
         if angles_dirty:
-            parts.extend((f"x={tx}", f"y={ty}", f"laser={laser_i}", f"led={led_i}"))
+            parts.extend((f"xu={txu}", f"yu={tyu}", f"laser={laser_i}", f"led={led_i}"))
             sent_angles = True
             sent_led = True
             sent_laser = True
@@ -835,7 +896,7 @@ class TurretHardwareClient:
                 sent_led = True
 
         if not parts:
-            parts.extend((f"x={tx}", f"y={ty}", f"laser={laser_i}", f"led={led_i}"))
+            parts.extend((f"xu={txu}", f"yu={tyu}", f"laser={laser_i}", f"led={led_i}"))
             sent_angles = True
             sent_led = True
             sent_laser = True
@@ -845,65 +906,36 @@ class TurretHardwareClient:
             raise ValueError(f"HTTP /servo query exceeds {cls.HTTP_MAX_QUERY_CHARS} chars: {query}")
         return query, sent_angles, sent_led, sent_laser
 
-    @classmethod
-    def _build_cam_query(
-        cls,
-        tres: Optional[int],
-        twide: Optional[bool],
-        tqual: Optional[int],
-        tbri: Optional[int],
-        tae: Optional[int],
-        tgain: Optional[int],
-        tnight: Optional[bool],
-        sres: Optional[int],
-        swide: Optional[bool],
-        squal: Optional[int],
-        sbri: Optional[int],
-        sae: Optional[int],
-        sgain: Optional[int],
-        snight: Optional[bool],
-    ) -> Tuple[str, Optional[int], Optional[bool], Optional[int], Optional[int], Optional[int], Optional[int], Optional[bool]]:
-        """Build optimal HTTP GET /cam query string (strictly <= 95 chars)."""
+    def _snapshot_cam_delta(self) -> Tuple[str, Dict[str, object]]:
+        """Build minimal HTTP GET /cam query string for all changed camera/servo parameters."""
+        fields = (
+            ("res", self._target_cam_res, self._sent_cam_res, False),
+            ("wide", self._target_cam_wide, self._sent_cam_wide, True),
+            ("qual", self._target_cam_qual, self._sent_cam_qual, False),
+            ("bri", self._target_cam_bri, self._sent_cam_bri, False),
+            ("ae", self._target_cam_ae, self._sent_cam_ae, False),
+            ("sat", self._target_cam_sat, self._sent_cam_sat, False),
+            ("gain", self._target_cam_gain, self._sent_cam_gain, False),
+            ("denoise", self._target_cam_denoise, self._sent_cam_denoise, False),
+            ("night", self._target_cam_night, self._sent_cam_night, True),
+            ("smooth", self._target_servo_smooth, self._sent_servo_smooth, False),
+            ("idle", self._target_servo_idle, self._sent_servo_idle, False),
+        )
         parts: List[str] = []
-        out_res: Optional[int] = None
-        out_wide: Optional[bool] = None
-        out_qual: Optional[int] = None
-        out_bri: Optional[int] = None
-        out_ae: Optional[int] = None
-        out_gain: Optional[int] = None
-        out_night: Optional[bool] = None
-
-        if tres is not None and tres != sres:
-            parts.append(f"res={tres}")
-            out_res = tres
-        if twide is not None and twide != swide:
-            parts.append(f"wide={1 if twide else 0}")
-            out_wide = twide
-        if tqual is not None and tqual != squal:
-            parts.append(f"qual={tqual}")
-            out_qual = tqual
-        if tbri is not None and tbri != sbri:
-            parts.append(f"bri={tbri}")
-            out_bri = tbri
-        if tae is not None and tae != sae:
-            parts.append(f"ae={tae}")
-            out_ae = tae
-        if tgain is not None and tgain != sgain:
-            parts.append(f"gain={tgain}")
-            out_gain = tgain
-        if tnight is not None and tnight != snight:
-            parts.append(f"night={1 if tnight else 0}")
-            out_night = tnight
-
+        sent_map: Dict[str, object] = {}
+        for key, target_val, sent_val, is_bool in fields:
+            if target_val is not None and target_val != sent_val:
+                parts.append(f"{key}={1 if target_val else 0}" if is_bool else f"{key}={target_val}")
+                sent_map[key] = target_val
         query = "&".join(parts)
-        if len(query) > cls.HTTP_MAX_QUERY_CHARS:
-            raise ValueError(f"HTTP /cam query exceeds {cls.HTTP_MAX_QUERY_CHARS} chars: {query}")
-        return query, out_res, out_wide, out_qual, out_bri, out_ae, out_gain, out_night
+        if len(query) > self.HTTP_MAX_QUERY_CHARS:
+            raise ValueError(f"HTTP /cam query exceeds {self.HTTP_MAX_QUERY_CHARS} chars: {query}")
+        return query, sent_map
 
     def _record_servo_sent(
         self,
-        tx: int,
-        ty: int,
+        txu: int,
+        tyu: int,
         tled: bool,
         tlaser: bool,
         sent_angles: bool,
@@ -915,9 +947,9 @@ class TurretHardwareClient:
     ) -> None:
         with self._lock:
             if sent_angles:
-                self._sent_x = tx
-                self._sent_y = ty
-                self._pose_history.append((time.time(), tx, ty))
+                self._sent_xu = txu
+                self._sent_yu = tyu
+                self._pose_history.append((time.time(), us_to_deg(txu), us_to_deg(tyu)))
                 if len(self._pose_history) > 60:
                     del self._pose_history[:-60]
             if sent_led:
@@ -931,32 +963,27 @@ class TurretHardwareClient:
 
     def _record_cam_sent(
         self,
-        sent_res: Optional[int],
-        sent_wide: Optional[bool],
-        sent_qual: Optional[int],
-        sent_bri: Optional[int],
-        sent_ae: Optional[int],
-        sent_gain: Optional[int],
-        sent_night: Optional[bool],
+        sent_map: Dict[str, object],
         rtt_ms: float,
         last_url: str,
         last_payload: str,
     ) -> None:
+        attr_map = {
+            "res": "_sent_cam_res",
+            "wide": "_sent_cam_wide",
+            "qual": "_sent_cam_qual",
+            "bri": "_sent_cam_bri",
+            "ae": "_sent_cam_ae",
+            "sat": "_sent_cam_sat",
+            "gain": "_sent_cam_gain",
+            "denoise": "_sent_cam_denoise",
+            "night": "_sent_cam_night",
+            "smooth": "_sent_servo_smooth",
+            "idle": "_sent_servo_idle",
+        }
         with self._lock:
-            if sent_res is not None:
-                self._sent_cam_res = sent_res
-            if sent_wide is not None:
-                self._sent_cam_wide = sent_wide
-            if sent_qual is not None:
-                self._sent_cam_qual = sent_qual
-            if sent_bri is not None:
-                self._sent_cam_bri = sent_bri
-            if sent_ae is not None:
-                self._sent_cam_ae = sent_ae
-            if sent_gain is not None:
-                self._sent_cam_gain = sent_gain
-            if sent_night is not None:
-                self._sent_cam_night = sent_night
+            for key, val in sent_map.items():
+                setattr(self, attr_map[key], val)
             self._last_rtt_ms = rtt_ms
             self._last_error = ""
             self._last_url = last_url
@@ -976,17 +1003,17 @@ class TurretHardwareClient:
 
     def _dispatch_servo(
         self,
-        tx: int,
-        ty: int,
+        txu: int,
+        tyu: int,
         tled: bool,
         tlaser: bool,
-        sx: Optional[int],
-        sy: Optional[int],
+        sxu: Optional[int],
+        syu: Optional[int],
         sled: Optional[bool],
         slaser: Optional[bool],
     ) -> bool:
         query, s_ang, s_led, s_las = self._build_servo_query(
-            tx, ty, tled, tlaser, sx, sy, sled, slaser
+            txu, tyu, tled, tlaser, sxu, syu, sled, slaser
         )
         full_url = f"{self.base_url}/servo?{query}"
         t0 = time.monotonic()
@@ -996,8 +1023,8 @@ class TurretHardwareClient:
             rtt_ms = (time.monotonic() - t0) * 1000.0
             if r.status_code == 200:
                 self._record_servo_sent(
-                    tx=tx,
-                    ty=ty,
+                    txu=txu,
+                    tyu=tyu,
                     tled=tled,
                     tlaser=tlaser,
                     sent_angles=s_ang,
@@ -1018,26 +1045,7 @@ class TurretHardwareClient:
             self._stop_event.wait(timeout=0.20)
             return False
 
-    def _dispatch_cam(
-        self,
-        tres: Optional[int],
-        twide: Optional[bool],
-        tqual: Optional[int],
-        tbri: Optional[int],
-        tae: Optional[int],
-        tgain: Optional[int],
-        tnight: Optional[bool],
-        sres: Optional[int],
-        swide: Optional[bool],
-        squal: Optional[int],
-        sbri: Optional[int],
-        sae: Optional[int],
-        sgain: Optional[int],
-        snight: Optional[bool],
-    ) -> bool:
-        query, o_res, o_wide, o_qual, o_bri, o_ae, o_gain, o_night = self._build_cam_query(
-            tres, twide, tqual, tbri, tae, tgain, tnight, sres, swide, squal, sbri, sae, sgain, snight
-        )
+    def _dispatch_cam(self, query: str, sent_map: Dict[str, object]) -> bool:
         if not query:
             return True
         full_url = f"{self.base_url}/cam?{query}"
@@ -1047,13 +1055,7 @@ class TurretHardwareClient:
             rtt_ms = (time.monotonic() - t0) * 1000.0
             if r.status_code == 200:
                 self._record_cam_sent(
-                    sent_res=o_res,
-                    sent_wide=o_wide,
-                    sent_qual=o_qual,
-                    sent_bri=o_bri,
-                    sent_ae=o_ae,
-                    sent_gain=o_gain,
-                    sent_night=o_night,
+                    sent_map=sent_map,
                     rtt_ms=rtt_ms,
                     last_url=full_url,
                     last_payload=f"GET /cam?{query}",
@@ -1072,40 +1074,15 @@ class TurretHardwareClient:
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
             with self._lock:
-                tx, ty = self._target_x, self._target_y
+                txu, tyu = self._target_xu, self._target_yu
                 tled, tlaser = self._target_led, self._target_laser
-                sx, sy = self._sent_x, self._sent_y
+                sxu, syu = self._sent_xu, self._sent_yu
                 sled, slaser = self._sent_led, self._sent_laser
-                tres, twide, tqual, tbri, tae, tgain, tnight = (
-                    self._target_cam_res,
-                    self._target_cam_wide,
-                    self._target_cam_qual,
-                    self._target_cam_bri,
-                    self._target_cam_ae,
-                    self._target_cam_gain,
-                    self._target_cam_night,
-                )
-                sres, swide, squal, sbri, sae, sgain, snight = (
-                    self._sent_cam_res,
-                    self._sent_cam_wide,
-                    self._sent_cam_qual,
-                    self._sent_cam_bri,
-                    self._sent_cam_ae,
-                    self._sent_cam_gain,
-                    self._sent_cam_night,
-                )
+                cam_query, cam_sent_map = self._snapshot_cam_delta()
 
             servo_priority_dirty = (tled != sled) or (tlaser != slaser)
-            cam_dirty = (
-                (tres is not None and tres != sres)
-                or (twide is not None and twide != swide)
-                or (tqual is not None and tqual != squal)
-                or (tbri is not None and tbri != sbri)
-                or (tae is not None and tae != sae)
-                or (tgain is not None and tgain != sgain)
-                or (tnight is not None and tnight != snight)
-            )
-            servo_move_dirty = (tx != sx) or (ty != sy)
+            cam_dirty = bool(cam_query)
+            servo_move_dirty = (txu != sxu) or (tyu != syu)
 
             if not servo_priority_dirty and not cam_dirty and not servo_move_dirty:
                 self._wakeup_event.wait(timeout=0.5)
@@ -1115,40 +1092,19 @@ class TurretHardwareClient:
             # 1) Immediate 0 ms priority for laser/led safety & responsiveness
             if servo_priority_dirty:
                 with self._lock:
-                    tx, ty = self._target_x, self._target_y
+                    txu, tyu = self._target_xu, self._target_yu
                     tled, tlaser = self._target_led, self._target_laser
-                    sx, sy = self._sent_x, self._sent_y
+                    sxu, syu = self._sent_xu, self._sent_yu
                     sled, slaser = self._sent_led, self._sent_laser
-                self._dispatch_servo(tx, ty, tled, tlaser, sx, sy, sled, slaser)
+                self._dispatch_servo(txu, tyu, tled, tlaser, sxu, syu, sled, slaser)
                 continue
 
             # 2) Immediate 0 ms priority for /cam adjustments (independent of /servo)
             if cam_dirty:
-                with self._lock:
-                    tres, twide, tqual, tbri, tae, tgain, tnight = (
-                        self._target_cam_res,
-                        self._target_cam_wide,
-                        self._target_cam_qual,
-                        self._target_cam_bri,
-                        self._target_cam_ae,
-                        self._target_cam_gain,
-                        self._target_cam_night,
-                    )
-                    sres, swide, squal, sbri, sae, sgain, snight = (
-                        self._sent_cam_res,
-                        self._sent_cam_wide,
-                        self._sent_cam_qual,
-                        self._sent_cam_bri,
-                        self._sent_cam_ae,
-                        self._sent_cam_gain,
-                        self._sent_cam_night,
-                    )
-                self._dispatch_cam(
-                    tres, twide, tqual, tbri, tae, tgain, tnight, sres, swide, squal, sbri, sae, sgain, snight
-                )
+                self._dispatch_cam(cam_query, cam_sent_map)
                 continue
 
-            # 3) Throttled servo Pan/Tilt motion (35 ms min interval = ~28.6 Hz to reduce Port 80/81 Wi-Fi contention)
+            # 3) Throttled servo Pan/Tilt motion (default 20 ms = 50 Hz aligned with MCPWM)
             move_interval = self.get_effective_move_interval()
             if move_interval > 0.0:
                 elapsed = time.monotonic() - self._last_send_monotonic
@@ -1159,12 +1115,12 @@ class TurretHardwareClient:
                     continue
 
             with self._lock:
-                tx, ty = self._target_x, self._target_y
+                txu, tyu = self._target_xu, self._target_yu
                 tled, tlaser = self._target_led, self._target_laser
-                sx, sy = self._sent_x, self._sent_y
+                sxu, syu = self._sent_xu, self._sent_yu
                 sled, slaser = self._sent_led, self._sent_laser
 
-            self._dispatch_servo(tx, ty, tled, tlaser, sx, sy, sled, slaser)
+            self._dispatch_servo(txu, tyu, tled, tlaser, sxu, syu, sled, slaser)
 
 
 class PersonDetector:
@@ -2153,14 +2109,18 @@ class AutoAimEngine:
         self.invert_y: bool = False
         self.resolution: int = DEFAULT_CAM_RES  # 0=QVGA, 1=CIF, 2=VGA, 3=SVGA
         self.cam_wide: bool = DEFAULT_CAM_WIDE  # True=16:9 horizontal ao girar 90° (OV3660 set_res_raw)
-        self.cam_qual: int = DEFAULT_CAM_QUAL  # 10..40 (lower = sharper; 16 = balanced)
+        self.cam_qual: int = DEFAULT_CAM_QUAL  # 10..40 (lower = sharper; 12 = clean)
         self.cam_bri: int = DEFAULT_CAM_BRI  # -3..3
         self.cam_ae: int = DEFAULT_CAM_AE  # -5..5
-        self.cam_gain: int = DEFAULT_CAM_GAIN  # 0..5 (2x..64x; default 4 = 32x)
+        self.cam_sat: int = DEFAULT_CAM_SAT  # -2..2
+        self.cam_gain: int = DEFAULT_CAM_GAIN  # 0..5 (2x..64x; default 2 = 8x)
+        self.cam_denoise: int = DEFAULT_CAM_DENOISE  # 0..8 (ISP OV3660)
         self.cam_night: bool = DEFAULT_CAM_NIGHT  # 0|1 (aec2; 0 keeps max FPS indoors)
+        self.servo_smooth: int = DEFAULT_SERVO_SMOOTH  # 0=Rápida, 1=Equilibrada, 2=Cinemática
+        self.servo_idle: int = DEFAULT_SERVO_IDLE  # Auto-Detach em ms (0=Sempre Firme)
         self._res_explicit: bool = False
         self.max_step_deg: float = 45.0
-        self.min_servo_interval: float = 0.035
+        self.min_servo_interval: float = 0.020
         self.camera_latency: float = DEFAULT_CAMERA_LATENCY
         self.hold_timeout: float = 0.45
 
@@ -2412,8 +2372,12 @@ class AutoAimEngine:
             cam_qual: Optional[int] = None
             cam_bri: Optional[int] = None
             cam_ae: Optional[int] = None
+            cam_sat: Optional[int] = None
             cam_gain: Optional[int] = None
+            cam_denoise: Optional[int] = None
             cam_night: Optional[bool] = None
+            servo_smooth: Optional[int] = None
+            servo_idle: Optional[int] = None
             cam_dirty = False
             hw_dirty = False
             now = time.time()
@@ -2577,17 +2541,41 @@ class AutoAimEngine:
                     self.cam_ae = ae_val
                     cam_ae = ae_val
                     cam_dirty = True
+            if "cam_sat" in cfg and cfg["cam_sat"] is not None:
+                sat_val = max(-2, min(2, int(cfg["cam_sat"])))
+                if sat_val != self.cam_sat:
+                    self.cam_sat = sat_val
+                    cam_sat = sat_val
+                    cam_dirty = True
             if "cam_gain" in cfg and cfg["cam_gain"] is not None:
                 gain_val = max(0, min(5, int(cfg["cam_gain"])))
                 if gain_val != self.cam_gain:
                     self.cam_gain = gain_val
                     cam_gain = gain_val
                     cam_dirty = True
+            if "cam_denoise" in cfg and cfg["cam_denoise"] is not None:
+                dn_val = max(0, min(8, int(cfg["cam_denoise"])))
+                if dn_val != self.cam_denoise:
+                    self.cam_denoise = dn_val
+                    cam_denoise = dn_val
+                    cam_dirty = True
             if "cam_night" in cfg and cfg["cam_night"] is not None:
                 night_val = bool(cfg["cam_night"])
                 if night_val != self.cam_night:
                     self.cam_night = night_val
                     cam_night = night_val
+                    cam_dirty = True
+            if "servo_smooth" in cfg and cfg["servo_smooth"] is not None:
+                sm_val = max(0, min(2, int(cfg["servo_smooth"])))
+                if sm_val != self.servo_smooth:
+                    self.servo_smooth = sm_val
+                    servo_smooth = sm_val
+                    cam_dirty = True
+            if "servo_idle" in cfg and cfg["servo_idle"] is not None:
+                idle_val = max(0, min(10000, int(cfg["servo_idle"])))
+                if idle_val != self.servo_idle:
+                    self.servo_idle = idle_val
+                    servo_idle = idle_val
                     cam_dirty = True
 
             if cam_dirty:
@@ -2599,8 +2587,12 @@ class AutoAimEngine:
                     qual=cam_qual,
                     bri=cam_bri,
                     ae=cam_ae,
+                    sat=cam_sat,
                     gain=cam_gain,
+                    denoise=cam_denoise,
                     night=cam_night,
+                    smooth=servo_smooth,
+                    idle=servo_idle,
                 )
 
             if hw_dirty:
@@ -2662,11 +2654,15 @@ class AutoAimEngine:
         qual: Optional[int] = None,
         bri: Optional[int] = None,
         ae: Optional[int] = None,
+        sat: Optional[int] = None,
         gain: Optional[int] = None,
+        denoise: Optional[int] = None,
         night: Optional[bool] = None,
+        smooth: Optional[int] = None,
+        idle: Optional[int] = None,
         force: bool = True,
     ) -> None:
-        """Apply camera settings via ESP32 GET /cam (independent from /servo)."""
+        """Apply camera & MCPWM servo settings via ESP32 GET /cam (independent from /servo)."""
         with self._lock:
             now = time.time()
             res_code: Optional[int] = None
@@ -2674,8 +2670,12 @@ class AutoAimEngine:
             qual_val: Optional[int] = None
             bri_val: Optional[int] = None
             ae_val: Optional[int] = None
+            sat_val: Optional[int] = None
             gain_val: Optional[int] = None
+            denoise_val: Optional[int] = None
             night_val: Optional[bool] = None
+            smooth_val: Optional[int] = None
+            idle_val: Optional[int] = None
             any_set = False
 
             if res is not None:
@@ -2700,13 +2700,29 @@ class AutoAimEngine:
                 ae_val = max(-5, min(5, int(ae)))
                 self.cam_ae = ae_val
                 any_set = True
+            if sat is not None:
+                sat_val = max(-2, min(2, int(sat)))
+                self.cam_sat = sat_val
+                any_set = True
             if gain is not None:
                 gain_val = max(0, min(5, int(gain)))
                 self.cam_gain = gain_val
                 any_set = True
+            if denoise is not None:
+                denoise_val = max(0, min(8, int(denoise)))
+                self.cam_denoise = denoise_val
+                any_set = True
             if night is not None:
                 night_val = bool(night)
                 self.cam_night = night_val
+                any_set = True
+            if smooth is not None:
+                smooth_val = max(0, min(2, int(smooth)))
+                self.servo_smooth = smooth_val
+                any_set = True
+            if idle is not None:
+                idle_val = max(0, min(10000, int(idle)))
+                self.servo_idle = idle_val
                 any_set = True
 
             if any_set:
@@ -2718,18 +2734,24 @@ class AutoAimEngine:
                     qual=qual_val,
                     bri=bri_val,
                     ae=ae_val,
+                    sat=sat_val,
                     gain=gain_val,
+                    denoise=denoise_val,
                     night=night_val,
+                    smooth=smooth_val,
+                    idle=idle_val,
                     force=force,
                 )
 
     def reset_cam_defaults(self) -> None:
-        """Restore ESP32 OV3660 balanced defaults via GET /cam."""
+        """Restore ESP32 OV3660 clean defaults via GET /cam."""
         self.apply_cam_command(
             qual=DEFAULT_CAM_QUAL,
             bri=DEFAULT_CAM_BRI,
             ae=DEFAULT_CAM_AE,
+            sat=DEFAULT_CAM_SAT,
             gain=DEFAULT_CAM_GAIN,
+            denoise=DEFAULT_CAM_DENOISE,
             night=DEFAULT_CAM_NIGHT,
             force=True,
         )
@@ -2861,8 +2883,12 @@ class AutoAimEngine:
                 "cam_qual": self.cam_qual,
                 "cam_bri": self.cam_bri,
                 "cam_ae": self.cam_ae,
+                "cam_sat": self.cam_sat,
                 "cam_gain": self.cam_gain,
+                "cam_denoise": self.cam_denoise,
                 "cam_night": self.cam_night,
+                "servo_smooth": self.servo_smooth,
+                "servo_idle": self.servo_idle,
                 "frame_size": list(self._frame_size),
                 "person_detected": self._person_detected,
                 "target_type": self._target_type,
@@ -2871,8 +2897,8 @@ class AutoAimEngine:
                 "laser_on": self._laser_on,
                 "manual_led": self._manual_led,
                 "manual_laser": self._manual_laser,
-                "servo_x": int(round(self._curr_x)),
-                "servo_y": int(round(self._curr_y)),
+                "servo_x": round(self._curr_x, 1),
+                "servo_y": round(self._curr_y, 1),
                 "target_box": self._target_box,
                 "target_center": self._target_center,
                 "error_px": self._error_px,
@@ -3191,7 +3217,7 @@ class AutoAimEngine:
                                 err_y, rem_y, kp, deadzone_px, self.max_step_deg
                             )
 
-                            if abs(step_x) >= 0.5 or abs(step_y) >= 0.5:
+                            if abs(step_x) >= 0.15 or abs(step_y) >= 0.15:
                                 self._curr_x = max(5.0, min(175.0, self._curr_x + step_x))
                                 self._curr_y = max(15.0, min(165.0, self._curr_y + step_y))
                                 self._last_servo_step_time = now

@@ -14,6 +14,7 @@ from turret_controller import (
     DEFAULT_STREAM_URL,
     DEFAULT_TURRET_URL,
     AutoAimEngine,
+    us_to_deg,
 )
 
 # Enable HTTP/1.1 keep-alive so single-flight GET /servo requests reuse TCP connections
@@ -89,8 +90,10 @@ def servo_control():
         except ValueError:
             return raw.lower() in ("true", "on")
 
-    x = _parse_float("x")
-    y = _parse_float("y")
+    xu = _parse_float("xu")
+    yu = _parse_float("yu")
+    x = us_to_deg(int(round(xu))) if xu is not None else _parse_float("x")
+    y = us_to_deg(int(round(yu))) if yu is not None else _parse_float("y")
     led = _parse_bool_int("led")
     laser = _parse_bool_int("laser")
 
@@ -148,8 +151,12 @@ def cam_control():
     qual = _parse_int("qual")
     bri = _parse_int("bri")
     ae = _parse_int("ae")
+    sat = _parse_int("sat")
     gain = _parse_int("gain")
+    denoise = _parse_int("denoise")
     night = _parse_bool_int("night")
+    smooth = _parse_int("smooth")
+    idle = _parse_int("idle")
 
     engine.apply_cam_command(
         res=res,
@@ -157,8 +164,12 @@ def cam_control():
         qual=qual,
         bri=bri,
         ae=ae,
+        sat=sat,
         gain=gain,
+        denoise=denoise,
         night=night,
+        smooth=smooth,
+        idle=idle,
         force=True,
     )
     resp = Response("OK", status=200, mimetype="text/plain")
@@ -258,8 +269,12 @@ def api_action():
             qual=int(data["qual"]) if data.get("qual") is not None else None,
             bri=int(data["bri"]) if data.get("bri") is not None else None,
             ae=int(data["ae"]) if data.get("ae") is not None else None,
+            sat=int(data["sat"]) if data.get("sat") is not None else None,
             gain=int(data["gain"]) if data.get("gain") is not None else None,
+            denoise=int(data["denoise"]) if data.get("denoise") is not None else None,
             night=bool(data["night"]) if data.get("night") is not None else None,
+            smooth=int(data["smooth"]) if data.get("smooth") is not None else None,
+            idle=int(data["idle"]) if data.get("idle") is not None else None,
             force=True,
         )
     elif action == "reset_cam":

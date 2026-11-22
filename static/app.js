@@ -37,13 +37,13 @@ const CAM_GAIN_NAMES = {
  *     * 35 ms minimum interval (~28.6 Hz) when only x/y changes
  */
 class SingleFlightController {
-  constructor({ endpoint = '/servo', moveIntervalMs = 35, onDispatch = null } = {}) {
+  constructor({ endpoint = '/servo', moveIntervalMs = 20, onDispatch = null } = {}) {
     this.endpoint = endpoint;
     this.moveIntervalMs = moveIntervalMs;
     this.onDispatch = onDispatch;
 
-    this.desired = { x: 90, y: 90, led: 0, laser: 0 };
-    this.sent = { x: 90, y: 90, led: 0, laser: 0 };
+    this.desired = { x: 90.0, y: 90.0, led: 0, laser: 0 };
+    this.sent = { x: 90.0, y: 90.0, led: 0, laser: 0 };
     this.sendAngles = false;
 
     this.inFlight = false;
@@ -62,12 +62,14 @@ class SingleFlightController {
   syncFromServer({ x, y, led, laser }) {
     if (this.inFlight || this.hasPending()) return;
     if (typeof x === 'number') {
-      this.desired.x = Math.round(x);
-      this.sent.x = Math.round(x);
+      const rx = Math.round(x * 10) / 10;
+      this.desired.x = rx;
+      this.sent.x = rx;
     }
     if (typeof y === 'number') {
-      this.desired.y = Math.round(y);
-      this.sent.y = Math.round(y);
+      const ry = Math.round(y * 10) / 10;
+      this.desired.y = ry;
+      this.sent.y = ry;
     }
     if (typeof led === 'boolean' || typeof led === 'number') {
       const v = led ? 1 : 0;
@@ -83,11 +85,11 @@ class SingleFlightController {
 
   update(patch = {}) {
     if (patch.x !== undefined) {
-      this.desired.x = Math.max(0, Math.min(180, Math.round(patch.x)));
+      this.desired.x = Math.max(0, Math.min(180, Math.round(patch.x * 10) / 10));
       this.sendAngles = true;
     }
     if (patch.y !== undefined) {
-      this.desired.y = Math.max(0, Math.min(180, Math.round(patch.y)));
+      this.desired.y = Math.max(0, Math.min(180, Math.round(patch.y * 10) / 10));
       this.sendAngles = true;
     }
     if (patch.includeAngles !== undefined) {
@@ -256,13 +258,17 @@ const state = {
   autoAim: true,
   aimMode: 'center',
   rotation: 90,
-  resolution: 1,
+  resolution: 2,
   camWide: true,
-  camQual: 16,
-  camBri: 1,
-  camAe: 1,
-  camGain: 4,
+  camQual: 12,
+  camBri: 0,
+  camAe: 0,
+  camSat: -1,
+  camGain: 2,
+  camDenoise: 4,
   camNight: false,
+  servoSmooth: 1,
+  servoIdle: 3000,
   lastCamSentAt: 0,
   autoFireLaser: true,
   autoFireLed: false,
@@ -270,7 +276,7 @@ const state = {
   invertY: false,
 
   // Hardware control timing & last payload
-  hwMoveIntervalMs: 35,
+  hwMoveIntervalMs: 20,
   hwLastPayload: '',
 
   // Eco mode
@@ -345,7 +351,7 @@ const swipeAimState = {
 
 const sf = new SingleFlightController({
   endpoint: '/servo',
-  moveIntervalMs: 35,
+  moveIntervalMs: 20,
   onDispatch: ({ url, rttMs, isPriority }) => {
     const roundedRtt = `${Math.round(rttMs)} ms`;
     const elProto = document.getElementById('protoPreview');
@@ -1013,8 +1019,13 @@ function onTouchSensInput(val) {
   updateLabels();
 }
 
+function formatTransportMeta() {
+  const idleLabel = state.servoIdle === 0 ? 'Torque Firme' : `Detach ${Math.round(state.servoIdle / 1000)}s`;
+  return `HTTP keep-alive · ${state.hwMoveIntervalMs} ms · MCPWM 1µs · ${idleLabel}`;
+}
+
 function onHwMoveIntervalInput(val) {
-  const ms = Math.max(10, Math.min(100, parseInt(val, 10) || 35));
+  const ms = Math.max(10, Math.min(100, parseInt(val, 10) || 20));
   state.hwMoveIntervalMs = ms;
   sf.moveIntervalMs = ms;
   const elHwMs = document.getElementById('hwMoveInterval');
@@ -1022,8 +1033,8 @@ function onHwMoveIntervalInput(val) {
   const hwInfo = document.getElementById('metaTransportInfo');
   const manualBadge = document.getElementById('manualStatusBadge');
   const elTag = document.getElementById('mPriorityTag');
-  if (hwInfo) hwInfo.textContent = `HTTP keep-alive (/servo + /cam) · ${ms} ms · Auto-Detach 500ms`;
-  if (manualBadge) manualBadge.textContent = `${ms} ms HTTP · Single-Flight`;
+  if (hwInfo) hwInfo.textContent = formatTransportMeta();
+  if (manualBadge) manualBadge.textContent = `${ms} ms HTTP · MCPWM 1µs`;
   if (elTag) elTag.textContent = `0ms Prio · ${ms}ms Mov`;
   updateLabels();
 }
@@ -1147,11 +1158,15 @@ function updateLabels() {
   const qualEl = document.getElementById('camQual');
   const briEl = document.getElementById('camBri');
   const aeEl = document.getElementById('camAe');
+  const satEl = document.getElementById('camSat');
   const gainEl = document.getElementById('camGain');
+  const dnEl = document.getElementById('camDenoise');
   const qualVal = qualEl ? parseInt(qualEl.value, 10) : state.camQual;
   const briVal = briEl ? parseInt(briEl.value, 10) : state.camBri;
   const aeVal = aeEl ? parseInt(aeEl.value, 10) : state.camAe;
+  const satVal = satEl ? parseInt(satEl.value, 10) : state.camSat;
   const gainVal = gainEl ? parseInt(gainEl.value, 10) : state.camGain;
+  const dnVal = dnEl ? parseInt(dnEl.value, 10) : state.camDenoise;
   if (qualEl) {
     document.getElementById('camQualVal').textContent = String(qualVal);
   }
@@ -1161,8 +1176,14 @@ function updateLabels() {
   if (aeEl) {
     document.getElementById('camAeVal').textContent = aeVal > 0 ? `+${aeVal}` : String(aeVal);
   }
+  if (satEl) {
+    document.getElementById('camSatVal').textContent = satVal > 0 ? `+${satVal}` : String(satVal);
+  }
   if (gainEl) {
     document.getElementById('camGainVal').textContent = CAM_GAIN_NAMES[gainVal] || `${gainVal}`;
+  }
+  if (dnEl) {
+    document.getElementById('camDenoiseVal').textContent = String(dnVal);
   }
   document.querySelectorAll('#camGainPresets .preset-chip').forEach((btn) => {
     btn.classList.toggle('active', parseInt(btn.dataset.gain, 10) === gainVal);
@@ -1326,11 +1347,23 @@ async function sendCamCommand(patch = {}) {
   if (patch.ae !== undefined && patch.ae !== null) {
     params.set('ae', String(Math.max(-5, Math.min(5, parseInt(patch.ae, 10)))));
   }
+  if (patch.sat !== undefined && patch.sat !== null) {
+    params.set('sat', String(Math.max(-2, Math.min(2, parseInt(patch.sat, 10)))));
+  }
   if (patch.gain !== undefined && patch.gain !== null) {
     params.set('gain', String(Math.max(0, Math.min(5, parseInt(patch.gain, 10)))));
   }
+  if (patch.denoise !== undefined && patch.denoise !== null) {
+    params.set('denoise', String(Math.max(0, Math.min(8, parseInt(patch.denoise, 10)))));
+  }
   if (patch.night !== undefined && patch.night !== null) {
     params.set('night', patch.night ? '1' : '0');
+  }
+  if (patch.smooth !== undefined && patch.smooth !== null) {
+    params.set('smooth', String(Math.max(0, Math.min(2, parseInt(patch.smooth, 10)))));
+  }
+  if (patch.idle !== undefined && patch.idle !== null) {
+    params.set('idle', String(Math.max(0, Math.min(10000, parseInt(patch.idle, 10)))));
   }
   const qs = params.toString();
   if (!qs) return;
@@ -1398,6 +1431,39 @@ function setCamGainPreset(gainVal) {
   onCamGainChange();
 }
 
+function onCamSatChange() {
+  const val = Math.max(-2, Math.min(2, parseInt(document.getElementById('camSat').value, 10)));
+  state.camSat = val;
+  updateLabels();
+  sendCamCommand({ sat: val });
+}
+
+function onCamDenoiseChange() {
+  const val = Math.max(0, Math.min(8, parseInt(document.getElementById('camDenoise').value, 10)));
+  state.camDenoise = val;
+  updateLabels();
+  sendCamCommand({ denoise: val });
+}
+
+function setServoSmooth(mode) {
+  const val = Math.max(0, Math.min(2, parseInt(mode, 10)));
+  state.servoSmooth = val;
+  renderSegmented('#servoSmoothSeg', 'val', String(val));
+  sendCamCommand({ smooth: val });
+  const names = ['Rápida', 'Equilibrada', 'Cinemática'];
+  showToast(`Suavidade MCPWM: ${names[val] || val}`, 1600);
+}
+
+function setServoIdle(ms) {
+  const val = Math.max(0, Math.min(10000, parseInt(ms, 10)));
+  state.servoIdle = val;
+  renderSegmented('#servoIdleSeg', 'val', String(val));
+  const hwInfo = document.getElementById('metaTransportInfo');
+  if (hwInfo) hwInfo.textContent = formatTransportMeta();
+  sendCamCommand({ idle: val });
+  showToast(val === 0 ? 'Servos: Torque sempre firme' : `Auto-Detach: ${Math.round(val / 1000)}s`, 1600);
+}
+
 function onCamNightChange() {
   const val = Boolean(document.getElementById('camNight').checked);
   state.camNight = val;
@@ -1405,24 +1471,30 @@ function onCamNightChange() {
 }
 
 function resetCamDefaults() {
-  state.camQual = 16;
-  state.camBri = 1;
-  state.camAe = 1;
-  state.camGain = 4;
+  state.camQual = 12;
+  state.camBri = 0;
+  state.camAe = 0;
+  state.camSat = -1;
+  state.camGain = 2;
+  state.camDenoise = 4;
   state.camNight = false;
   const elQual = document.getElementById('camQual');
   const elBri = document.getElementById('camBri');
   const elAe = document.getElementById('camAe');
+  const elSat = document.getElementById('camSat');
   const elGain = document.getElementById('camGain');
+  const elDn = document.getElementById('camDenoise');
   const elNight = document.getElementById('camNight');
-  if (elQual) elQual.value = '16';
-  if (elBri) elBri.value = '1';
-  if (elAe) elAe.value = '1';
-  if (elGain) elGain.value = '4';
+  if (elQual) elQual.value = '12';
+  if (elBri) elBri.value = '0';
+  if (elAe) elAe.value = '0';
+  if (elSat) elSat.value = '-1';
+  if (elGain) elGain.value = '2';
+  if (elDn) elDn.value = '4';
   if (elNight) elNight.checked = false;
   updateLabels();
-  sendCamCommand({ qual: 16, bri: 1, ae: 1, gain: 4, night: false });
-  showToast('Sensor OV3660 restaurado (qual=16, bri=+1, ae=+1, 32x, night=0)', 2000);
+  sendCamCommand({ qual: 12, bri: 0, ae: 0, sat: -1, gain: 2, denoise: 4, night: false });
+  showToast('Sensor OV3660 restaurado (qual=12, dn=4, 8x, bri=0, ae=0, sat=-1)', 2000);
 }
 
 function renderSegmented(selector, attr, activeValue) {
@@ -1868,10 +1940,10 @@ function applyStatus(s) {
     const hwInfo = document.getElementById('metaTransportInfo');
     const manualBadge = document.getElementById('manualStatusBadge');
     if (hwInfo) {
-      hwInfo.textContent = `HTTP keep-alive (/servo + /cam) · ${state.hwMoveIntervalMs} ms · Auto-Detach 500ms`;
+      hwInfo.textContent = formatTransportMeta();
     }
     if (manualBadge) {
-      manualBadge.textContent = `${state.hwMoveIntervalMs} ms HTTP · Single-Flight`;
+      manualBadge.textContent = `${state.hwMoveIntervalMs} ms HTTP · MCPWM 1µs`;
     }
 
     if (sf.lastRttMs === null && typeof s.hw_rtt_ms === 'number') {
@@ -1945,13 +2017,17 @@ function applyStatus(s) {
       state.autoAim = Boolean(s.auto_aim);
       state.aimMode = s.aim_mode || 'center';
       state.rotation = s.rotation ?? 90;
-      state.resolution = Math.max(0, Math.min(3, s.resolution ?? 1));
+      state.resolution = Math.max(0, Math.min(3, s.resolution ?? 2));
       state.camWide = s.cam_wide !== undefined ? Boolean(s.cam_wide) : true;
-      state.camQual = typeof s.cam_qual === 'number' ? s.cam_qual : 16;
-      state.camBri = typeof s.cam_bri === 'number' ? s.cam_bri : 1;
-      state.camAe = typeof s.cam_ae === 'number' ? s.cam_ae : 1;
-      state.camGain = typeof s.cam_gain === 'number' ? s.cam_gain : 4;
+      state.camQual = typeof s.cam_qual === 'number' ? s.cam_qual : 12;
+      state.camBri = typeof s.cam_bri === 'number' ? s.cam_bri : 0;
+      state.camAe = typeof s.cam_ae === 'number' ? s.cam_ae : 0;
+      state.camSat = typeof s.cam_sat === 'number' ? s.cam_sat : -1;
+      state.camGain = typeof s.cam_gain === 'number' ? s.cam_gain : 2;
+      state.camDenoise = typeof s.cam_denoise === 'number' ? s.cam_denoise : 4;
       state.camNight = s.cam_night !== undefined ? Boolean(s.cam_night) : false;
+      state.servoSmooth = typeof s.servo_smooth === 'number' ? s.servo_smooth : 1;
+      state.servoIdle = typeof s.servo_idle === 'number' ? s.servo_idle : 3000;
       state.autoFireLaser = s.auto_fire_laser !== undefined ? Boolean(s.auto_fire_laser) : true;
       state.autoFireLed = s.auto_fire_led !== undefined ? Boolean(s.auto_fire_led) : false;
       state.invertX = Boolean(s.invert_x);
@@ -2000,13 +2076,19 @@ function applyStatus(s) {
       const elCamQual = document.getElementById('camQual');
       const elCamBri = document.getElementById('camBri');
       const elCamAe = document.getElementById('camAe');
+      const elCamSat = document.getElementById('camSat');
       const elCamGain = document.getElementById('camGain');
+      const elCamDn = document.getElementById('camDenoise');
       const elCamNight = document.getElementById('camNight');
       if (elCamQual) elCamQual.value = state.camQual;
       if (elCamBri) elCamBri.value = state.camBri;
       if (elCamAe) elCamAe.value = state.camAe;
+      if (elCamSat) elCamSat.value = state.camSat;
       if (elCamGain) elCamGain.value = state.camGain;
+      if (elCamDn) elCamDn.value = state.camDenoise;
       if (elCamNight) elCamNight.checked = state.camNight;
+      renderSegmented('#servoSmoothSeg', 'val', String(state.servoSmooth));
+      renderSegmented('#servoIdleSeg', 'val', String(state.servoIdle));
       document.getElementById('mouseSens').value = state.mouseSensitivity;
       document.getElementById('joySens').value = state.joystickSpeedDegPerSec;
       document.getElementById('touchSens').value = state.touchAimSensitivity;
@@ -2070,16 +2152,36 @@ function applyStatus(s) {
           if (el) el.value = state.camAe;
           camLabelDirty = true;
         }
+        if (typeof s.cam_sat === 'number' && s.cam_sat !== state.camSat) {
+          state.camSat = s.cam_sat;
+          const el = document.getElementById('camSat');
+          if (el) el.value = state.camSat;
+          camLabelDirty = true;
+        }
         if (typeof s.cam_gain === 'number' && s.cam_gain !== state.camGain) {
           state.camGain = s.cam_gain;
           const el = document.getElementById('camGain');
           if (el) el.value = state.camGain;
           camLabelDirty = true;
         }
+        if (typeof s.cam_denoise === 'number' && s.cam_denoise !== state.camDenoise) {
+          state.camDenoise = s.cam_denoise;
+          const el = document.getElementById('camDenoise');
+          if (el) el.value = state.camDenoise;
+          camLabelDirty = true;
+        }
         if (s.cam_night !== undefined && Boolean(s.cam_night) !== state.camNight) {
           state.camNight = Boolean(s.cam_night);
           const el = document.getElementById('camNight');
           if (el) el.checked = state.camNight;
+        }
+        if (typeof s.servo_smooth === 'number' && s.servo_smooth !== state.servoSmooth) {
+          state.servoSmooth = s.servo_smooth;
+          renderSegmented('#servoSmoothSeg', 'val', String(state.servoSmooth));
+        }
+        if (typeof s.servo_idle === 'number' && s.servo_idle !== state.servoIdle) {
+          state.servoIdle = s.servo_idle;
+          renderSegmented('#servoIdleSeg', 'val', String(state.servoIdle));
         }
         if (camLabelDirty) updateLabels();
       }
