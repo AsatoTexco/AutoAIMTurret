@@ -286,10 +286,15 @@ const state = {
   latchLaser: false,
   holdLaserBtn: false,
   mouseLaserHeld: false,
+  vrLaserHeld: false,
 
   latchLed: false,
   holdLedBtn: false,
   mouseLedHeld: false,
+  vrLedHeld: false,
+
+  // WebXR / Quest 3S VR state
+  vrActive: false,
 
   // Desktop Pointer Lock FPS state
   pointerLocked: false,
@@ -372,11 +377,11 @@ function showToast(msg, durationMs = 2200) {
 
 /* ================= EFFECTIVE ACTUATOR HELPERS ================= */
 function getEffectiveManualLaser() {
-  return state.latchLaser || state.holdLaserBtn || state.mouseLaserHeld;
+  return state.latchLaser || state.holdLaserBtn || state.mouseLaserHeld || state.vrLaserHeld;
 }
 
 function getEffectiveManualLed() {
-  return state.latchLed || state.holdLedBtn || state.mouseLedHeld;
+  return state.latchLed || state.holdLedBtn || state.mouseLedHeld || state.vrLedHeld;
 }
 
 function pushUnifiedManualState({ includeAngles = !state.autoAim } = {}) {
@@ -890,16 +895,18 @@ function releaseAllMomentaryInputs() {
   swipeAimState.pointerId = null;
 
   let changed = false;
-  if (activeLaserPointers.size > 0 || state.holdLaserBtn || state.mouseLaserHeld) {
+  if (activeLaserPointers.size > 0 || state.holdLaserBtn || state.mouseLaserHeld || state.vrLaserHeld) {
     activeLaserPointers.clear();
     state.holdLaserBtn = false;
     state.mouseLaserHeld = false;
+    state.vrLaserHeld = false;
     changed = true;
   }
-  if (activeLedPointers.size > 0 || state.holdLedBtn || state.mouseLedHeld) {
+  if (activeLedPointers.size > 0 || state.holdLedBtn || state.mouseLedHeld || state.vrLedHeld) {
     activeLedPointers.clear();
     state.holdLedBtn = false;
     state.mouseLedHeld = false;
+    state.vrLedHeld = false;
     changed = true;
   }
   document.querySelectorAll('.fire-trigger, .pulse-btn').forEach((el) => {
@@ -1699,7 +1706,7 @@ function applyStatus(s) {
 
     // Avoid fighting user's live manual input
     const activelyTouching = joystickState.active || swipeAimState.active || state.holdLaserBtn || state.holdLedBtn;
-    const recentlyControlled = performance.now() - state.lastManualInputAt < 550 || sf.hasPending() || state.pointerLocked || activelyTouching;
+    const recentlyControlled = performance.now() - state.lastManualInputAt < 550 || sf.hasPending() || state.pointerLocked || activelyTouching || state.vrActive;
 
     const effectiveLaserForUi = (!state.autoAim && recentlyControlled)
       ? getEffectiveManualLaser()
@@ -2083,9 +2090,18 @@ function onKeyDown(e) {
   }
 
   const k = e.key.toLowerCase();
-  if (k === 'escape' && state.gameMode) {
+  if (k === 'escape' && state.vrActive && window.vrMode) {
+    e.preventDefault();
+    window.vrMode.exit();
+  } else if (k === 'escape' && document.getElementById('vrModal')?.classList.contains('open') && window.vrMode) {
+    e.preventDefault();
+    window.vrMode.closeModal();
+  } else if (k === 'escape' && state.gameMode) {
     e.preventDefault();
     exitGameMode();
+  } else if (k === 'v' && !state.pointerLocked && typeof enterVrMode === 'function') {
+    e.preventDefault();
+    enterVrMode();
   } else if (k === 'm') {
     e.preventDefault();
     if (!state.pointerLocked) {

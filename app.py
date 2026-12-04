@@ -1,14 +1,21 @@
 import argparse
 import atexit
+import datetime
+import ipaddress
+import os
 import signal
+import socket
+import ssl
+import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+from pathlib import Path
+from typing import List, Optional, Tuple
 
 import cv2
 from flask import Flask, Response, jsonify, render_template, request
-from werkzeug.serving import WSGIRequestHandler
+from werkzeug.serving import WSGIRequestHandler, make_server
 
 from turret_controller import (
     DEFAULT_STREAM_URL,
@@ -26,7 +33,7 @@ class QuietStatusRequestHandler(WSGIRequestHandler):
 
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
-    _QUIET_PATHS = ("/api/status", "/servo")
+    _QUIET_PATHS = ("/api/status", "/servo", "/api/frame.jpg", "/api/vr_info")
 
     def log_request(self, code="-", size="-"):
         path = (getattr(self, "path", "") or "").split("?", 1)[0]
@@ -41,6 +48,134 @@ class QuietStatusRequestHandler(WSGIRequestHandler):
 
 app = Flask(__name__)
 engine: Optional[AutoAimEngine] = None
+_https_server = None
+_vr_server_info = {
+    "https_enabled": False,
+    "ssl_port": 0,
+    "lan_ips": [],
+    "https_urls": [],
+}
+
+
+def _get_lan_ips() -> List[str]:
+    """Discover non-loopback IPv4 addresses of this host for LAN HTTPS SAN certs."""
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(0.2)
+        try:
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                ips.add(ip)
+        finally:
+            s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                ips.add(ip)
+    except OSError:
+        pass
+    return sorted(ips)
+
+
+def _ensure_self_signed_cert(cert_dir: Path, lan_ips: List[str]) -> Optional[Tuple[str, str]]:
+    """Generate or reuse a local self-signed TLS certificate for Quest 3S WebXR HTTPS."""
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = cert_dir / "vr_cert.pem"
+    key_path = cert_dir / "vr_key.pem"
+    meta_path = cert_dir / "vr_san.txt"
+    san_fingerprint = ",".join(sorted(set(lan_ips)))
+
+    if cert_path.exists() and key_path.exists() and meta_path.exists():
+        try:
+            age_days = (time.time() - cert_path.stat().st_mtime) / 86400.0
+            if meta_path.read_text(encoding="utf-8").strip() == san_fingerprint and age_days < 300:
+                return str(cert_path), str(key_path)
+        except OSError:
+            pass
+
+    # Primary: generate with Python cryptography library (no external binaries required)
+    try:
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import rsa
+        from cryptography.x509.oid import NameOID
+
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, "AutoAIM Turret VR"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "AutoAIM Local"),
+        ])
+
+        san_entries = [
+            x509.DNSName("localhost"),
+            x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+        ]
+        hostname = socket.gethostname()
+        if hostname and hostname != "localhost":
+            try:
+                san_entries.append(x509.DNSName(hostname))
+                if "." not in hostname:
+                    san_entries.append(x509.DNSName(f"{hostname}.local"))
+            except ValueError:
+                pass
+        for ip_str in lan_ips:
+            try:
+                san_entries.append(x509.IPAddress(ipaddress.ip_address(ip_str)))
+            except ValueError:
+                pass
+
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        builder = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        )
+        if hasattr(builder, "not_valid_before_utc"):
+            builder = builder.not_valid_before_utc(now_utc - datetime.timedelta(days=1))
+            builder = builder.not_valid_after_utc(now_utc + datetime.timedelta(days=365))
+        else:
+            naive_now = now_utc.replace(tzinfo=None)
+            builder = builder.not_valid_before(naive_now - datetime.timedelta(days=1))
+            builder = builder.not_valid_after(naive_now + datetime.timedelta(days=365))
+
+        cert = builder.sign(private_key=key, algorithm=hashes.SHA256())
+        key_path.write_bytes(
+            key.private_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PrivateFormat.TraditionalOpenSSL,
+                encryption_algorithm=serialization.NoEncryption(),
+            )
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        meta_path.write_text(san_fingerprint, encoding="utf-8")
+        return str(cert_path), str(key_path)
+    except Exception as exc:
+        print(f"[AutoAIM][VR] Falha ao gerar cert via cryptography ({exc}); tentando openssl...")
+
+    # Fallback: OpenSSL CLI
+    try:
+        san_items = ["DNS:localhost", "IP:127.0.0.1"] + [f"IP:{ip}" for ip in lan_ips]
+        cmd = [
+            "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_path), "-out", str(cert_path),
+            "-days", "365", "-subj", "/CN=AutoAIM Turret VR",
+            "-addext", "subjectAltName=" + ",".join(san_items),
+        ]
+        subprocess.run(cmd, check=True, capture_output=True)
+        meta_path.write_text(san_fingerprint, encoding="utf-8")
+        return str(cert_path), str(key_path)
+    except Exception as exc:
+        print(f"[AutoAIM][VR] HTTPS desativado (não foi possível gerar certificado: {exc})")
+        return None
 
 
 @app.after_request
@@ -186,6 +321,26 @@ def video_feed():
     return resp
 
 
+@app.route("/api/vr_info", methods=["GET"])
+def api_vr_info():
+    resp = jsonify(_vr_server_info)
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.route("/api/frame.jpg", methods=["GET"])
+def api_frame_jpg():
+    if engine is None:
+        return Response(b"", status=503, mimetype="image/jpeg")
+    jpg, fid = engine.get_annotated_jpeg()
+    if jpg is None:
+        return Response(b"", status=204)
+    resp = Response(jpg, status=200, mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    resp.headers["X-Frame-Id"] = str(fid)
+    return resp
+
+
 @app.route("/api/status", methods=["GET"])
 def api_status():
     if engine is None:
@@ -252,7 +407,13 @@ def api_action():
 
 
 def _cleanup() -> None:
-    global engine
+    global engine, _https_server
+    if _https_server is not None:
+        try:
+            _https_server.shutdown()
+        except Exception:
+            pass
+        _https_server = None
     if engine is not None:
         engine.stop()
         engine = None
@@ -268,12 +429,19 @@ def main() -> None:
     parser.add_argument("--turret-url", default=DEFAULT_TURRET_URL, help="Base URL da torreta ESP32-CAM")
     parser.add_argument("--stream-url", default=DEFAULT_STREAM_URL, help="URL do stream MJPEG da torreta")
     parser.add_argument("--host", default="0.0.0.0", help="Host do servidor web Flask")
-    parser.add_argument("--port", type=int, default=5000, help="Porta do servidor web Flask")
+    parser.add_argument("--port", type=int, default=5000, help="Porta HTTP do servidor web Flask")
+    parser.add_argument(
+        "--ssl-port",
+        type=int,
+        default=int(os.environ.get("AUTOAIM_SSL_PORT", "5443")),
+        help="Porta HTTPS para WebXR (Meta Quest 3S). Use 0 para desativar.",
+    )
+    parser.add_argument("--no-ssl", action="store_true", help="Desativar servidor HTTPS auxiliar para WebXR")
     parser.add_argument("--no-auto-aim", action="store_true", help="Iniciar em modo manual")
     parser.add_argument("--show-window", action="store_true", help="Exibir janela nativa OpenCV (cv2.imshow)")
     args = parser.parse_args()
 
-    global engine
+    global engine, _https_server
     engine = AutoAimEngine(
         stream_url=args.stream_url,
         turret_url=args.turret_url,
@@ -286,11 +454,45 @@ def main() -> None:
         signal.signal(signal.SIGHUP, _signal_handler)
 
     engine.start()
+    lan_ips = _get_lan_ips()
+    _vr_server_info["lan_ips"] = lan_ips
+    _vr_server_info["https_enabled"] = False
+    _vr_server_info["ssl_port"] = 0
+    _vr_server_info["https_urls"] = []
+
+    if not args.no_ssl and args.ssl_port > 0:
+        cert_dir = Path(__file__).resolve().parent / "certs"
+        cert_pair = _ensure_self_signed_cert(cert_dir, lan_ips)
+        if cert_pair is not None:
+            try:
+                ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ssl_ctx.load_cert_chain(certfile=cert_pair[0], keyfile=cert_pair[1])
+                _https_server = make_server(
+                    args.host,
+                    args.ssl_port,
+                    app,
+                    threaded=True,
+                    request_handler=QuietStatusRequestHandler,
+                    ssl_context=ssl_ctx,
+                )
+                https_thread = threading.Thread(target=_https_server.serve_forever, daemon=True)
+                https_thread.start()
+                https_urls = [f"https://{ip}:{args.ssl_port}/" for ip in lan_ips]
+                https_urls.append(f"https://localhost:{args.ssl_port}/")
+                _vr_server_info["https_enabled"] = True
+                _vr_server_info["ssl_port"] = args.ssl_port
+                _vr_server_info["https_urls"] = https_urls
+            except Exception as exc:
+                print(f"[AutoAIM][VR] Não foi possível iniciar HTTPS na porta {args.ssl_port}: {exc}")
+
     print(
         f"[AutoAIM] Stream: {args.stream_url} | Controle WS: {args.turret_url}/ws | "
         f"CMD/Fallback: {args.turret_url}/cmd"
     )
-    print(f"[AutoAIM] Dashboard Web disponível em http://localhost:{args.port}/")
+    print(f"[AutoAIM] Dashboard Web (HTTP):  http://localhost:{args.port}/")
+    if _vr_server_info["https_enabled"]:
+        for u in _vr_server_info["https_urls"]:
+            print(f"[AutoAIM] Modo VR Quest 3S (HTTPS): {u}")
 
     if args.show_window:
         engine.set_window_enabled(True)

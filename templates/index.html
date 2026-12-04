@@ -33,15 +33,32 @@
           </div>
         </div>
 
-        <button type="button" class="header-game-btn" onclick="enterGameMode()" title="Abrir HUD de Jogo em Tela Cheia">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <rect x="2" y="6" width="20" height="12" rx="4"/>
-            <path d="M7 12h4M9 10v4"/>
-            <circle cx="16" cy="11" r="1" fill="currentColor"/>
-            <circle cx="18" cy="13" r="1" fill="currentColor"/>
-          </svg>
-          <span>Modo Jogo</span>
-        </button>
+        <div class="brand-actions">
+          <button type="button" id="btnHeaderVr" class="header-vr-btn" onclick="enterVrMode()" title="Entrar em Modo VR (Meta Quest 3S · 180°×180° · Atalho: V)">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="7" width="20" height="10" rx="3"/>
+              <path d="M9 17l2-3h2l2 3"/>
+              <circle cx="8" cy="12" r="1.6" fill="currentColor"/>
+              <circle cx="16" cy="12" r="1.6" fill="currentColor"/>
+            </svg>
+            <span>Modo VR</span>
+          </button>
+          <button type="button" class="header-vr-gear-btn" onclick="openVrSettings()" title="Configurações do Modo VR / Link HTTPS Quest 3S" aria-label="Configurações VR">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="12" cy="12" r="3"/>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.78 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+            </svg>
+          </button>
+          <button type="button" class="header-game-btn" onclick="enterGameMode()" title="Abrir HUD de Jogo em Tela Cheia">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="6" width="20" height="12" rx="4"/>
+              <path d="M7 12h4M9 10v4"/>
+              <circle cx="16" cy="11" r="1" fill="currentColor"/>
+              <circle cx="18" cy="13" r="1" fill="currentColor"/>
+            </svg>
+            <span>Modo Jogo</span>
+          </button>
+        </div>
       </div>
 
       <!-- Primary Mode Switcher -->
@@ -94,6 +111,16 @@
               <span id="stageEcoBadge" class="stage-badge eco-badge hidden">ECO · 1.0 FPS</span>
             </div>
             <div class="stage-action-group">
+              <button type="button" id="btnStageVr" class="stage-vr-chip" onclick="enterVrMode()" title="Entrar em Modo VR — Meta Quest 3S 180°×180° (Atalho: V)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="2" y="7" width="20" height="10" rx="3"/>
+                  <path d="M9 17l2-3h2l2 3"/>
+                  <circle cx="8" cy="12" r="1.5" fill="currentColor"/>
+                  <circle cx="16" cy="12" r="1.5" fill="currentColor"/>
+                </svg>
+                <span>Modo VR</span>
+                <kbd>V</kbd>
+              </button>
               <button type="button" id="btnStageGameMode" class="stage-game-chip" onclick="enterGameMode()" title="Abrir Modo Jogo em Tela Cheia">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/>
@@ -196,6 +223,12 @@
                   <span><strong id="gameHudFps">0.0</strong> FPS</span>
                   <span class="hide-narrow" id="gameHudRtt">—ms</span>
                 </div>
+                <button type="button" id="btnGameVr" class="game-icon-btn game-vr-btn" onclick="enterVrMode()" title="Entrar em Modo VR (Meta Quest 3S)" aria-label="Modo VR">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="7" width="20" height="10" rx="3"/>
+                    <path d="M9 17l2-3h2l2 3"/>
+                  </svg>
+                </button>
                 <button type="button" id="btnGameSettings" class="game-icon-btn" onclick="toggleGameDrawer()" aria-label="Configurações rápidas">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <circle cx="12" cy="12" r="3"/>
@@ -1013,9 +1046,180 @@
     </main>
   </div>
 
+  <!-- VR Mode Launch & Calibration Modal (Meta Quest 3S / WebXR) -->
+  <div id="vrModal" class="vr-modal-backdrop" aria-hidden="true" onclick="if(event.target===this) vrMode.closeModal()">
+    <div class="vr-modal-card" role="dialog" aria-modal="true" aria-labelledby="vrModalTitle">
+      <div class="vr-modal-header">
+        <div class="vr-modal-title-wrap">
+          <div class="vr-modal-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="2" y="7" width="20" height="10" rx="3"/>
+              <path d="M9 17l2-3h2l2 3"/>
+              <circle cx="8" cy="12" r="1.6" fill="currentColor"/>
+              <circle cx="16" cy="12" r="1.6" fill="currentColor"/>
+            </svg>
+          </div>
+          <div>
+            <h2 id="vrModalTitle">Modo VR — Meta Quest 3S</h2>
+            <div class="vr-modal-sub">Head Tracking Estereoscópico 180° Horizontal × 180° Vertical</div>
+          </div>
+        </div>
+        <button type="button" class="drawer-close-btn" onclick="vrMode.closeModal()" aria-label="Fechar">✕</button>
+      </div>
+
+      <div class="vr-modal-body">
+        <div id="vrCapBanner" class="vr-status-banner info">Verificando compatibilidade WebXR...</div>
+
+        <!-- One-click HTTPS switch for Meta Quest 3S -->
+        <div id="vrHttpsBox" class="vr-https-box hidden">
+          <p>Para ativar WebXR no <b>Meta Quest 3S</b>, abra a versão HTTPS (aceite o certificado local uma vez em <i>Avançado → Prosseguir</i>):</p>
+          <a id="vrHttpsLink" href="#" class="vr-https-btn">Abrir em HTTPS (:5443) Agora</a>
+        </div>
+
+        <!-- LAN HTTPS URL for Quest 3S Browser -->
+        <div class="vr-lan-box">
+          <div class="vr-lan-label">Endereço HTTPS para abrir no navegador do Meta Quest 3S:</div>
+          <div class="vr-lan-row">
+            <code id="vrLanUrlCode">https://localhost:5443/</code>
+            <button type="button" class="vr-copy-btn" onclick="vrMode.copyLanUrl()">Copiar</button>
+          </div>
+        </div>
+
+        <!-- VR Mode Settings -->
+        <div class="vr-settings-grid">
+          <div class="field-block">
+            <label>Experiência no Quest 3S</label>
+            <div class="segmented-2" id="vrSessionSeg">
+              <button type="button" data-mode="immersive-vr" class="seg-btn active" onclick="vrMode.setSessionMode('immersive-vr')">Imersivo VR</button>
+              <button type="button" id="vrModeArBtn" data-mode="immersive-ar" class="seg-btn" onclick="vrMode.setSessionMode('immersive-ar')">Passthrough MR</button>
+            </div>
+          </div>
+
+          <div class="field-block">
+            <label>Escala de Rastreamento (180° × 180°)</label>
+            <div class="segmented-4" id="vrGainSeg">
+              <button type="button" data-gain="1.0" class="seg-btn active" onclick="vrMode.setGain(1.0)">1:1 Exato</button>
+              <button type="button" data-gain="1.25" class="seg-btn" onclick="vrMode.setGain(1.25)">1.25×</button>
+              <button type="button" data-gain="1.5" class="seg-btn" onclick="vrMode.setGain(1.5)">1.5×</button>
+              <button type="button" data-gain="2.0" class="seg-btn" onclick="vrMode.setGain(2.0)">2.0×</button>
+            </div>
+          </div>
+
+          <div class="slider-field">
+            <div class="field-top">
+              <label for="vrSmoothRange">Suavização do Head Tracking</label>
+              <span class="mono-val" id="vrSmoothVal">25%</span>
+            </div>
+            <input type="range" id="vrSmoothRange" min="0" max="0.8" step="0.05" value="0.25" oninput="vrMode.setSmoothing(this.value)">
+          </div>
+
+          <div class="slider-field">
+            <div class="field-top">
+              <label for="vrDeadbandRange">Zona Morta Anti-Tremor</label>
+              <span class="mono-val" id="vrDeadbandVal">0.25°</span>
+            </div>
+            <input type="range" id="vrDeadbandRange" min="0" max="1.0" step="0.05" value="0.25" oninput="vrMode.setDeadband(this.value)">
+          </div>
+        </div>
+
+        <div class="vr-toggles">
+          <div class="toggle-row">
+            <div>
+              <div class="row-title">Grade Espacial 3D de 180° × 180°</div>
+              <div class="row-sub">Mostra bússola e limites mecânicos ao redor do visor</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="vrShowCage" checked onchange="vrMode.setShowCage(this.checked)">
+              <span class="slider"></span>
+            </label>
+          </div>
+          <div class="toggle-row">
+            <div>
+              <div class="row-title">Recalibrar Pitch (Vertical) ao Centralizar</div>
+              <div class="row-sub">Seu olhar confortável vira o centro exato 90°/90°</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" id="vrRecenterPitch" checked onchange="vrMode.setRecenterPitch(this.checked)">
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="vr-controls-guide">
+          <div class="vr-guide-title">Controles no Meta Quest 3S (Touch Plus &amp; Mãos)</div>
+          <div class="vr-guide-grid">
+            <span><b>Olhar (Cabeça)</b> → Pan &amp; Tilt 180°×180°</span>
+            <span><b>Gatilho Dir / Pinça Dir</b> → Disparar Laser</span>
+            <span><b>Gatilho Esq / Pinça Esq</b> → Acender Flash</span>
+            <span><b>Botão A / Click Stick</b> → Centralizar 90°/90°</span>
+            <span><b>Botão B / Grip Dir</b> → Pausar / Travar Mira</span>
+            <span><b>Botão X / Y</b> → Trava Laser / Trava Flash</span>
+            <span><b>Stick Esq ↕</b> → Zoom / Distância da Tela</span>
+            <span><b>Stick Dir ↔ / 2 Grips</b> → Ganho / Sair VR</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="vr-modal-footer">
+        <button type="button" class="vr-secondary-btn" onclick="vrMode.startPreview()">Preview 180°×180° (Mouse / Giroscópio)</button>
+        <button type="button" id="btnVrLaunchNow" class="vr-primary-btn" onclick="vrMode.launchXR()">Entrar em Modo VR (Quest 3S)</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Non-Headset VR Preview Overlay (Desktop Drag / Mobile Gyroscope 180x180) -->
+  <div id="vrPreviewOverlay" class="vr-preview-overlay" aria-hidden="true">
+    <img id="vrPreviewImg" class="vr-preview-video" alt="Preview VR da torreta">
+    <div id="vrPreviewSurface" class="vr-preview-surface"></div>
+
+    <div class="vr-prev-top">
+      <div class="vr-prev-pill">
+        <span class="vr-live-dot"></span>
+        <span>VR PREVIEW 180°×180°</span>
+        <span>PAN <strong id="vrPrevPan">90.0°</strong></span>
+        <span>TILT <strong id="vrPrevTilt">90.0°</strong></span>
+        <span class="vr-prev-sub">Olhar: <b id="vrPrevYaw">+0°</b> / <b id="vrPrevPitch">+0°</b></span>
+      </div>
+      <div class="vr-prev-actions">
+        <button type="button" id="btnVrPrevGyro" class="vr-prev-btn" onclick="vrMode.togglePreviewGyro()">Giroscópio</button>
+        <button type="button" class="vr-prev-btn" onclick="vrMode.recenterPreview()">Centralizar 90°</button>
+        <button type="button" class="vr-prev-btn danger" onclick="vrMode.exitPreview()">Sair VR</button>
+      </div>
+    </div>
+
+    <div class="vr-prev-compass">
+      <span>-90°</span>
+      <div class="vr-prev-track"><div id="vrPrevPanDot" class="vr-prev-dot"></div></div>
+      <span>+90°</span>
+    </div>
+    <div class="vr-prev-ladder">
+      <span>+90°</span>
+      <div class="vr-prev-vtrack"><div id="vrPrevTiltDot" class="vr-prev-vdot"></div></div>
+      <span>-90°</span>
+    </div>
+
+    <div class="vr-prev-reticle" aria-hidden="true">
+      <svg viewBox="0 0 120 120" fill="none">
+        <circle cx="60" cy="60" r="24" stroke="#38bdf8" stroke-width="2"/>
+        <line x1="60" y1="12" x2="60" y2="42" stroke="#38bdf8" stroke-width="2"/>
+        <line x1="60" y1="78" x2="60" y2="108" stroke="#38bdf8" stroke-width="2"/>
+        <line x1="12" y1="60" x2="42" y2="60" stroke="#38bdf8" stroke-width="2"/>
+        <line x1="78" y1="60" x2="108" y2="60" stroke="#38bdf8" stroke-width="2"/>
+        <circle cx="60" cy="60" r="3" fill="#22c55e"/>
+      </svg>
+    </div>
+
+    <div class="vr-prev-bottom">
+      <button type="button" id="btnVrPrevFlash" class="vr-prev-hold flash">SEGURAR FLASH</button>
+      <span class="vr-prev-hint">Arraste a tela ou ative o Giroscópio para simular a cabeça em 180°×180°</span>
+      <button type="button" id="btnVrPrevLaser" class="vr-prev-hold laser">SEGURAR LASER</button>
+    </div>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/vr_mode.js"></script>
 </body>
 </html>

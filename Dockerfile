@@ -30,6 +30,6 @@ COPY templates ./templates
 COPY static ./static
 COPY models ./models
 
-EXPOSE 5000
+EXPOSE 5000 5443
 
-CMD ["python3", "-u", "app.py", "--host", "0.0.0.0", "--port", "5000"]
+CMD ["python3", "-u", "app.py", "--host", "0.0.0.0", "--port", "5000", "--ssl-port", "5443"]

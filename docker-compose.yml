@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     ports:
       - "5000:5000"
+      - "5443:5443"
     devices:
       - "/dev/dri:/dev/dri"
     privileged: true
