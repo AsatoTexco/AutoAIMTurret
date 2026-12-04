@@ -1,16 +1,18 @@
 /* ============================================================================
  * AutoAIM Turret — Modo VR Nativo (Meta Quest 3S / WebXR Stereo Cockpit)
  *
- * - 100% compatível com Meta Quest 3S Browser (WebXR immersive-vr & immersive-ar Passthrough)
- * - Head tracking preciso em 180° horizontal (Pan) × 180° vertical (Tilt) com:
+ * Correções & Garantias Meta Quest 3S (Adreno / Meta Quest Browser):
+ * - requestSession() chamado PRIMEIRO no gesto de clique (antes de makeXRCompatible)
+ * - gl.bindAttribLocation() explícito (0=aPos, 1=aUv/aCol) + disableVertexAttribArray
+ *   após cada draw (elimina tela preta por colisão de atributos em GPUs Adreno)
+ * - XRWebGLLayer com parâmetros nativos do Quest 3S + canvas montado no DOM
+ * - Pipeline de vídeo ultra-estável via /api/frame.jpg?after=<id> (long-poll HTTP/1.1)
+ *   + createImageBitmap() off-thread (pausa #videoFeed durante VR para liberar conexão)
+ * - Head tracking preciso 180° horizontal (Pan) × 180° vertical (Tilt):
  *     * Extração por vetor frontal de quatérnio (sem gimbal lock)
- *     * Desembrulho contínuo de yaw (sem inversão brusca além de ±90°)
- *     * Proteção de zênite (olhar ±90° cima/baixo sem giro espúrio de yaw)
- *     * Filtro EMA independente da taxa de atualização (72 / 90 / 120 Hz) + zona morta
- * - Pipeline de vídeo MJPEG off-thread (fetch ReadableStream -> createImageBitmap -> WebGL2)
- *   para nunca congelar quando o navegador do Quest pausa a pintura do DOM em WebXR
- * - Controles nativos Meta Quest Touch Plus (gatilhos, grip, A/B/X/Y, analógicos, hápticos)
- *   + Hand Tracking (pinça) + Modo Preview 180°×180° para PC/Mobile sem headset
+ *     * Desembrulho contínuo de yaw + proteção de zênite ±90°
+ *     * Filtro EMA independente de Hz (72/90/120 Hz) + zona morta anti-tremor
+ * - Tudo na mesma porta única (5000 HTTP + HTTPS automático, sem segunda porta!)
  * ============================================================================ */
 
 (function () {
@@ -19,7 +21,7 @@
   const GAIN_PRESETS = [1.0, 1.25, 1.5, 2.0];
 
   const vrState = {
-    // Capabilities & server HTTPS info
+    // Capabilities & server info
     xrSupportedVr: false,
     xrSupportedAr: false,
     vrInfo: null,
@@ -38,7 +40,7 @@
     deadbandDeg: parseFloat(localStorage.getItem('autoaim_vr_deadband') || '0.25'),
     recenterPitch: localStorage.getItem('autoaim_vr_recenter_pitch') !== '0',
     visorDist: parseFloat(localStorage.getItem('autoaim_vr_dist') || '1.85') || 1.85,
-    visorFovDeg: parseFloat(localStorage.getItem('autoaim_vr_fov') || '60') || 60,
+    visorFovDeg: parseFloat(localStorage.getItem('autoaim_vr_fov') || '62') || 62,
     showCage: localStorage.getItem('autoaim_vr_cage') !== '0',
 
     // Calibration & live tracking state
@@ -68,6 +70,7 @@
     showHintsUntil: 0,
     vrToastMsg: '',
     vrToastUntil: 0,
+    lastRenderError: '',
 
     // WebXR & WebGL handles
     session: null,
@@ -84,12 +87,11 @@
     videoFps: 0,
     videoFpsWinStart: 0,
     videoFpsWinCount: 0,
+    savedFeedSrc: '',
 
-    // Off-thread MJPEG bitmap pump
+    // Single-flight /api/frame.jpg bitmap pump
     streamAbort: null,
     pendingBitmap: null,
-    decodingBitmap: false,
-    latestRawJpeg: null,
 
     // GL programs & geometry
     texProg: null,
@@ -168,12 +170,16 @@
     return sh;
   }
 
-  function createProgram(gl, vsSrc, fsSrc) {
+  function createProgramWithBindings(gl, vsSrc, fsSrc, attribBindings) {
     const vs = compileShader(gl, gl.VERTEX_SHADER, vsSrc);
     const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
     const prog = gl.createProgram();
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
+    // Explicit attrib locations BEFORE linkProgram prevent Adreno GPU mismatches
+    for (const [loc, name] of attribBindings) {
+      gl.bindAttribLocation(prog, loc, name);
+    }
     gl.linkProgram(prog);
     gl.deleteShader(vs);
     gl.deleteShader(fs);
@@ -201,9 +207,7 @@
       const theta = (u - 0.5) * hfov;
       const x = dist * Math.sin(theta);
       const z = -dist * Math.cos(theta);
-      // Top vertex (v = 0)
       verts.push(x, halfH, z, u, 0);
-      // Bottom vertex (v = 1)
       verts.push(x, -halfH, z, u, 1);
     }
     for (let i = 0; i < segments; i++) {
@@ -222,12 +226,13 @@
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
 
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
     return { vbo, ibo, count: indices.length };
   }
 
   /**
-   * Builds a world-locked 180° horizontal × 180° vertical spherical reference cage
-   * (radius 4.2m) with cyan grid, bright center cross, and amber ±90° boundary arc.
+   * Builds a world-locked 180° horizontal × 180° vertical spherical reference cage.
    * Vertex format: [x, y, z, r, g, b, a]
    */
   function build180CageGeom(gl, radius = 4.2) {
@@ -242,11 +247,10 @@
       verts.push(x, y, z, col[0], col[1], col[2], col[3]);
     };
 
-    const colGrid = [0.22, 0.74, 0.97, 0.22];
-    const colAxis = [0.22, 0.85, 0.98, 0.48];
-    const colLim  = [0.96, 0.62, 0.08, 0.58];
+    const colGrid = [0.22, 0.74, 0.97, 0.28];
+    const colAxis = [0.22, 0.88, 0.99, 0.60];
+    const colLim  = [0.96, 0.62, 0.08, 0.72];
 
-    // Meridians: -90° to +90° every 30°
     for (let yaw = -90; yaw <= 90; yaw += 30) {
       const col = Math.abs(yaw) === 90 ? colLim : yaw === 0 ? colAxis : colGrid;
       for (let p = -90; p < 90; p += 6) {
@@ -255,7 +259,6 @@
       }
     }
 
-    // Parallels: -75° to +75° every 15° (from yaw -90° to +90°)
     for (let pitch = -75; pitch <= 75; pitch += 15) {
       const col = pitch === 0 ? colAxis : colGrid;
       for (let y = -90; y < 90; y += 6) {
@@ -267,13 +270,50 @@
     const vbo = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
     return { vbo, count: verts.length / 7 };
   }
 
+  function createPlaceholderVideoCanvas() {
+    const c = document.createElement('canvas');
+    c.width = 640;
+    c.height = 480;
+    const ctx = c.getContext('2d');
+    const grad = ctx.createLinearGradient(0, 0, 0, 480);
+    grad.addColorStop(0, '#0f1b2e');
+    grad.addColorStop(1, '#08101c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 480);
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(10, 10, 620, 460);
+    ctx.fillStyle = '#7dd3fc';
+    ctx.font = '700 22px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CONECTANDO STREAM DA TORRETA...', 320, 225);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '500 15px system-ui, sans-serif';
+    ctx.fillText('Head Tracking 180° × 180° já ativo', 320, 260);
+    return c;
+  }
+
   function initWebGLForXR() {
-    if (!vrState.glCanvas) {
-      vrState.glCanvas = document.createElement('canvas');
+    // Reuse existing valid context if not lost
+    if (vrState.gl && !vrState.gl.isContextLost() && vrState.texProg && vrState.lineProg) {
+      return vrState.gl;
     }
+
+    if (!vrState.glCanvas) {
+      const c = document.createElement('canvas');
+      c.id = 'vrXrCanvas';
+      c.width = 2;
+      c.height = 2;
+      c.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;';
+      document.body.appendChild(c);
+      vrState.glCanvas = c;
+    }
+
     const glOpts = {
       xrCompatible: true,
       alpha: true,
@@ -281,14 +321,16 @@
       depth: true,
       powerPreference: 'high-performance',
     };
-    const gl = vrState.glCanvas.getContext('webgl2', glOpts) || vrState.glCanvas.getContext('webgl', glOpts);
+    const gl =
+      vrState.glCanvas.getContext('webgl2', glOpts) ||
+      vrState.glCanvas.getContext('webgl', glOpts);
     if (!gl) {
       throw new Error('WebGL não disponível neste navegador.');
     }
     vrState.gl = gl;
 
-    // Textured quad shader (video + HUD)
     const texVS = `
+      precision highp float;
       attribute vec3 aPos;
       attribute vec2 aUv;
       uniform mat4 uMvp;
@@ -308,18 +350,21 @@
         gl_FragColor = vec4(c.rgb, c.a * uAlpha);
       }
     `;
-    const tProg = createProgram(gl, texVS, texFS);
+    const tProg = createProgramWithBindings(gl, texVS, texFS, [
+      [0, 'aPos'],
+      [1, 'aUv'],
+    ]);
     vrState.texProg = {
       prog: tProg,
-      aPos: gl.getAttribLocation(tProg, 'aPos'),
-      aUv: gl.getAttribLocation(tProg, 'aUv'),
+      aPos: 0,
+      aUv: 1,
       uMvp: gl.getUniformLocation(tProg, 'uMvp'),
       uTex: gl.getUniformLocation(tProg, 'uTex'),
       uAlpha: gl.getUniformLocation(tProg, 'uAlpha'),
     };
 
-    // Colored line shader (180x180 reference cage)
     const lineVS = `
+      precision highp float;
       attribute vec3 aPos;
       attribute vec4 aCol;
       uniform mat4 uMvp;
@@ -336,28 +381,29 @@
         gl_FragColor = vCol;
       }
     `;
-    const lProg = createProgram(gl, lineVS, lineFS);
+    const lProg = createProgramWithBindings(gl, lineVS, lineFS, [
+      [0, 'aPos'],
+      [1, 'aCol'],
+    ]);
     vrState.lineProg = {
       prog: lProg,
-      aPos: gl.getAttribLocation(lProg, 'aPos'),
-      aCol: gl.getAttribLocation(lProg, 'aCol'),
+      aPos: 0,
+      aCol: 1,
       uMvp: gl.getUniformLocation(lProg, 'uMvp'),
     };
 
-    // Video texture
+    // Video texture initialized with visible tactical placeholder (never pure black!)
     const vTex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, vTex);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texImage2D(
-      gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
-      new Uint8Array([10, 14, 22, 255])
-    );
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, createPlaceholderVideoCanvas());
     vrState.videoTex = vTex;
 
-    // HUD Canvas + Texture
+    // HUD Canvas + Texture (pre-populated immediately)
     if (!vrState.hudCanvas) {
       vrState.hudCanvas = document.createElement('canvas');
       vrState.hudCanvas.width = 1024;
@@ -370,11 +416,15 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    drawVrHud(performance.now());
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vrState.hudCanvas);
     vrState.hudTex = hTex;
 
     vrState.cageGeom = build180CageGeom(gl, 4.2);
     vrState.visorGeomKey = '';
     ensureVisorGeometry();
+    return gl;
   }
 
   function ensureVisorGeometry() {
@@ -394,128 +444,92 @@
     }
 
     vrState.visorGeom = buildCurvedVisorGeom(gl, vrState.visorDist, vrState.visorFovDeg, vrState.videoAspect, 28);
-    // HUD floats 5 cm closer than video for crisp stereo depth separation
     vrState.hudGeom = buildCurvedVisorGeom(gl, Math.max(0.8, vrState.visorDist - 0.05), vrState.visorFovDeg * 1.06, 1024 / 640, 28);
   }
 
-  /* ================= OFF-THREAD MJPEG STREAM READER FOR WEBXR ================= */
-  function findSeq(buf, seq, start = 0) {
-    const limit = buf.length - seq.length;
-    outer: for (let i = start; i <= limit; i++) {
-      for (let j = 0; j < seq.length; j++) {
-        if (buf[i + j] !== seq[j]) continue outer;
-      }
-      return i;
+  /* ================= ULTRA-STABLE /api/frame.jpg LONG-POLL VIDEO PUMP ================= */
+  async function startVrVideoPump() {
+    stopVrVideoPump();
+
+    // Pause background DOM <img> MJPEG feed during VR to free HTTP/1.1 connection slot & CPU
+    const feedImg = document.getElementById('videoFeed');
+    if (feedImg && feedImg.getAttribute('src')) {
+      vrState.savedFeedSrc = feedImg.getAttribute('src');
+      feedImg.removeAttribute('src');
     }
-    return -1;
-  }
 
-  function triggerBitmapDecode() {
-    if (vrState.decodingBitmap || !vrState.latestRawJpeg || !vrState.active) return;
-    const jpgBytes = vrState.latestRawJpeg;
-    vrState.latestRawJpeg = null;
-    vrState.decodingBitmap = true;
+    const ctrl = new AbortController();
+    vrState.streamAbort = ctrl;
+    vrState.videoFramesRx = 0;
+    vrState.videoFps = 0;
+    vrState.videoFpsWinStart = performance.now();
+    vrState.videoFpsWinCount = 0;
 
-    const blob = new Blob([jpgBytes], { type: 'image/jpeg' });
-    createImageBitmap(blob)
-      .then((bmp) => {
-        if (!vrState.active) {
-          bmp.close();
-          return;
+    let lastFrameId = -1;
+
+    while (vrState.active && !ctrl.signal.aborted) {
+      try {
+        const url = lastFrameId >= 0 ? `/api/frame.jpg?after=${lastFrameId}` : '/api/frame.jpg';
+        const resp = await fetch(url, {
+          cache: 'no-store',
+          signal: ctrl.signal,
+        });
+
+        if (resp.status === 204) {
+          // Timeout waiting for next frame, loop cleanly
+          continue;
         }
-        if (vrState.pendingBitmap) {
+        if (!resp.ok) {
+          await new Promise((r) => setTimeout(r, 400));
+          continue;
+        }
+
+        const fidHdr = resp.headers.get('X-Frame-Id');
+        if (fidHdr !== null) {
+          const parsed = parseInt(fidHdr, 10);
+          if (!Number.isNaN(parsed)) lastFrameId = parsed;
+        }
+
+        const blob = await resp.blob();
+        if (!vrState.active || ctrl.signal.aborted) break;
+        if (!blob || blob.size < 100) continue;
+
+        let bmp = null;
+        if (typeof createImageBitmap === 'function') {
+          bmp = await createImageBitmap(blob);
+        } else {
+          // Fallback for browsers without createImageBitmap
+          bmp = await new Promise((resolve, reject) => {
+            const img = new Image();
+            const objUrl = URL.createObjectURL(blob);
+            img.onload = () => { URL.revokeObjectURL(objUrl); resolve(img); };
+            img.onerror = (e) => { URL.revokeObjectURL(objUrl); reject(e); };
+            img.src = objUrl;
+          });
+        }
+
+        if (!vrState.active || ctrl.signal.aborted) {
+          if (bmp && typeof bmp.close === 'function') bmp.close();
+          break;
+        }
+
+        if (vrState.pendingBitmap && typeof vrState.pendingBitmap.close === 'function') {
           try { vrState.pendingBitmap.close(); } catch (_e) {}
         }
         vrState.pendingBitmap = bmp;
         vrState.videoFramesRx++;
         vrState.videoFpsWinCount++;
+
         const now = performance.now();
-        if (!vrState.videoFpsWinStart) vrState.videoFpsWinStart = now;
         const dt = now - vrState.videoFpsWinStart;
         if (dt >= 1000) {
           vrState.videoFps = (vrState.videoFpsWinCount * 1000) / dt;
           vrState.videoFpsWinCount = 0;
           vrState.videoFpsWinStart = now;
         }
-      })
-      .catch(() => {})
-      .finally(() => {
-        vrState.decodingBitmap = false;
-        if (vrState.latestRawJpeg && vrState.active) {
-          triggerBitmapDecode();
-        }
-      });
-  }
-
-  async function startVrVideoPump() {
-    stopVrVideoPump();
-    if (typeof createImageBitmap !== 'function' || typeof ReadableStream === 'undefined') {
-      return; // Fallback to #videoFeed <img>
-    }
-    const ctrl = new AbortController();
-    vrState.streamAbort = ctrl;
-    vrState.videoFpsWinStart = performance.now();
-    vrState.videoFpsWinCount = 0;
-
-    const CRLF2 = new Uint8Array([13, 10, 13, 10]);
-    const decoder = new TextDecoder('ascii');
-
-    while (vrState.active && !ctrl.signal.aborted) {
-      try {
-        const resp = await fetch(`/video_feed?vr=${Date.now()}`, {
-          cache: 'no-store',
-          signal: ctrl.signal,
-        });
-        if (!resp.ok || !resp.body) {
-          await new Promise((r) => setTimeout(r, 800));
-          continue;
-        }
-
-        const reader = resp.body.getReader();
-        let buf = new Uint8Array(0);
-
-        while (vrState.active && !ctrl.signal.aborted) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          if (!value || value.length === 0) continue;
-
-          // Append chunk
-          const merged = new Uint8Array(buf.length + value.length);
-          merged.set(buf, 0);
-          merged.set(value, buf.length);
-          buf = merged;
-
-          // Safety cap (512 KB) to prevent runaway memory if headers desync
-          if (buf.length > 524288) {
-            buf = buf.slice(buf.length - 65536);
-          }
-
-          // Parse complete multipart JPEG parts
-          while (true) {
-            const hdrEnd = findSeq(buf, CRLF2, 0);
-            if (hdrEnd === -1) break;
-            const hdrText = decoder.decode(buf.subarray(0, hdrEnd));
-            const m = /Content-Length:\s*(\d+)/i.exec(hdrText);
-            if (!m) {
-              buf = buf.slice(hdrEnd + 4);
-              continue;
-            }
-            const bodyLen = parseInt(m[1], 10);
-            const bodyStart = hdrEnd + 4;
-            if (buf.length < bodyStart + bodyLen) {
-              break; // Wait for more bytes
-            }
-            const jpg = buf.slice(bodyStart, bodyStart + bodyLen);
-            buf = buf.slice(bodyStart + bodyLen);
-            if (jpg.length >= 4 && jpg[0] === 0xff && jpg[1] === 0xd8) {
-              vrState.latestRawJpeg = jpg;
-              triggerBitmapDecode();
-            }
-          }
-        }
       } catch (_err) {
         if (ctrl.signal.aborted || !vrState.active) break;
-        await new Promise((r) => setTimeout(r, 700));
+        await new Promise((r) => setTimeout(r, 450));
       }
     }
   }
@@ -525,16 +539,23 @@
       try { vrState.streamAbort.abort(); } catch (_e) {}
       vrState.streamAbort = null;
     }
-    vrState.latestRawJpeg = null;
     if (vrState.pendingBitmap) {
-      try { vrState.pendingBitmap.close(); } catch (_e) {}
+      if (typeof vrState.pendingBitmap.close === 'function') {
+        try { vrState.pendingBitmap.close(); } catch (_e) {}
+      }
       vrState.pendingBitmap = null;
+    }
+    // Restore main dashboard MJPEG feed cleanly
+    const feedImg = document.getElementById('videoFeed');
+    if (feedImg && !feedImg.getAttribute('src')) {
+      feedImg.src = `/video_feed?t=${Date.now()}`;
     }
   }
 
   /* ================= 2D TACTICAL HUD RENDERER (INSIDE QUEST 3S) ================= */
   function drawVrHud(now) {
     const ctx = vrState.hudCtx;
+    if (!ctx) return;
     const w = vrState.hudCanvas.width;
     const h = vrState.hudCanvas.height;
     ctx.clearRect(0, 0, w, h);
@@ -548,25 +569,21 @@
 
     // 1. Visor corner brackets
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 3;
-    const pad = 28;
-    const bLen = 42;
+    ctx.lineWidth = 3.5;
+    const pad = 26;
+    const bLen = 44;
     ctx.beginPath();
-    // TL
     ctx.moveTo(pad, pad + bLen); ctx.lineTo(pad, pad); ctx.lineTo(pad + bLen, pad);
-    // TR
     ctx.moveTo(w - pad - bLen, pad); ctx.lineTo(w - pad, pad); ctx.lineTo(w - pad, pad + bLen);
-    // BL
     ctx.moveTo(pad, h - pad - bLen); ctx.lineTo(pad, h - pad); ctx.lineTo(pad + bLen, h - pad);
-    // BR
     ctx.moveTo(w - pad - bLen, h - pad); ctx.lineTo(w - pad, h - pad); ctx.lineTo(w - pad, h - pad - bLen);
     ctx.stroke();
 
     // 2. Top Telemetry Pill Bar
-    ctx.fillStyle = 'rgba(7, 11, 18, 0.72)';
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.78)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
     ctx.lineWidth = 1.5;
-    roundRect(ctx, 110, 18, w - 220, 44, 12);
+    roundRect(ctx, 100, 16, w - 200, 44, 12);
     ctx.fill();
     ctx.stroke();
 
@@ -576,33 +593,31 @@
 
     const modeTag = isPaused ? 'PAUSADO' : 'VR 180°×180°';
     ctx.fillStyle = isPaused ? '#c084fc' : '#38bdf8';
-    ctx.fillText(modeTag, 132, 40);
+    ctx.fillText(modeTag, 122, 38);
 
     ctx.fillStyle = '#f1f5f9';
     const panStr = `PAN ${vrState.targetX.toFixed(1).padStart(5, ' ')}°`;
     const tiltStr = `TILT ${vrState.targetY.toFixed(1).padStart(5, ' ')}°`;
     const gainStr = `${vrState.gainX.toFixed(2).replace(/\.00$/, '.0')}x`;
-    const rttStr = sf && sf.lastRttMs != null ? `${Math.round(sf.lastRttMs)}ms` : '--ms';
+    const rttStr = typeof sf !== 'undefined' && sf && sf.lastRttMs != null ? `${Math.round(sf.lastRttMs)}ms` : '--ms';
     const fpsStr = vrState.videoFps > 0 ? `${vrState.videoFps.toFixed(0)}FPS` : '';
-    ctx.fillText(`${panStr}  ·  ${tiltStr}  ·  ${gainStr}  ·  ${rttStr} ${fpsStr}`, 290, 40);
+    ctx.fillText(`${panStr} · ${tiltStr} · ${gainStr} · ${rttStr} ${fpsStr}`, 280, 38);
 
-    // Laser / Flash chips on top-right
     ctx.textAlign = 'right';
     ctx.fillStyle = laserOn ? '#4ade80' : '#64748b';
-    ctx.fillText(laserOn ? '● LASER ON' : '○ LASER', w - 215, 40);
+    ctx.fillText(laserOn ? '● LASER' : '○ LASER', w - 210, 38);
     ctx.fillStyle = ledOn ? '#fbbf24' : '#64748b';
-    ctx.fillText(ledOn ? '● FLASH' : '○ FLASH', w - 125, 40);
+    ctx.fillText(ledOn ? '● FLASH' : '○ FLASH', w - 118, 38);
 
-    // 3. Horizontal 180° Pan Compass Bar (top, below telemetry)
+    // 3. Horizontal 180° Pan Compass Bar
     const barW = 460;
     const barX = (w - barW) * 0.5;
-    const barY = 76;
-    ctx.fillStyle = 'rgba(7, 11, 18, 0.58)';
+    const barY = 74;
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.65)';
     roundRect(ctx, barX, barY, barW, 20, 6);
     ctx.fill();
 
-    // Ticks every 30°
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (let deg = 0; deg <= 180; deg += 30) {
@@ -612,7 +627,6 @@
     }
     ctx.stroke();
 
-    // Pan indicator (maps visual left -> right so user intuition matches gaze!)
     const visualPanNorm = clamp(0.5 + (vrState.smoothYawDeg * vrState.gainX) / 180, 0, 1);
     const panMarkerX = barX + visualPanNorm * barW;
     ctx.fillStyle = vrState.atLimitX ? '#ef4444' : '#38bdf8';
@@ -630,15 +644,15 @@
     ctx.textAlign = 'left';
     ctx.fillText('+90° DIR', barX + barW + 10, barY + 11);
 
-    // 4. Vertical 180° Tilt Ladder (right side)
+    // 4. Vertical 180° Tilt Ladder
     const ladX = w - 66;
     const ladH = 300;
     const ladY = (h - ladH) * 0.5;
-    ctx.fillStyle = 'rgba(7, 11, 18, 0.58)';
+    ctx.fillStyle = 'rgba(7, 11, 18, 0.65)';
     roundRect(ctx, ladX, ladY, 20, ladH, 6);
     ctx.fill();
 
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.5)';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     for (let deg = 0; deg <= 180; deg += 30) {
@@ -648,7 +662,6 @@
     }
     ctx.stroke();
 
-    // Up (+90°) -> top of ladder, Down (-90°) -> bottom of ladder
     const visualTiltNorm = clamp(0.5 - (vrState.smoothPitchDeg * vrState.gainY) / 180, 0, 1);
     const tiltMarkerY = ladY + visualTiltNorm * ladH;
     ctx.fillStyle = vrState.atLimitY ? '#ef4444' : '#38bdf8';
@@ -668,7 +681,7 @@
     const cx = w * 0.5;
     const cy = h * 0.5;
     ctx.strokeStyle = accent;
-    ctx.lineWidth = laserOn ? 3 : 2;
+    ctx.lineWidth = laserOn ? 3.2 : 2.2;
     ctx.beginPath();
     ctx.arc(cx, cy, laserOn ? 24 : 30, 0, Math.PI * 2);
     ctx.stroke();
@@ -685,18 +698,26 @@
     ctx.arc(cx, cy, laserOn ? 4.5 : 3, 0, Math.PI * 2);
     ctx.fill();
 
-    // Limit / Pause alert above reticle
-    if (isPaused) {
-      ctx.fillStyle = 'rgba(88, 28, 135, 0.85)';
-      roundRect(ctx, cx - 155, cy - 92, 310, 32, 8);
+    // Limit / Pause / Error banner
+    if (vrState.lastRenderError) {
+      ctx.fillStyle = 'rgba(153, 27, 27, 0.9)';
+      roundRect(ctx, cx - 260, cy - 100, 520, 34, 8);
+      ctx.fill();
+      ctx.fillStyle = '#fee2e2';
+      ctx.font = '700 13px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(vrState.lastRenderError.slice(0, 68), cx, cy - 83);
+    } else if (isPaused) {
+      ctx.fillStyle = 'rgba(88, 28, 135, 0.88)';
+      roundRect(ctx, cx - 165, cy - 92, 330, 32, 8);
       ctx.fill();
       ctx.fillStyle = '#f3e8ff';
       ctx.font = '700 15px system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(vrState.clutchHeld ? 'TRAVA DE MIRA (GRIP)' : 'TRACKING PAUSADO (B para retomar)', cx, cy - 76);
     } else if (atLim) {
-      ctx.fillStyle = 'rgba(153, 27, 27, 0.85)';
-      roundRect(ctx, cx - 140, cy - 92, 280, 32, 8);
+      ctx.fillStyle = 'rgba(153, 27, 27, 0.88)';
+      roundRect(ctx, cx - 145, cy - 92, 290, 32, 8);
       ctx.fill();
       ctx.fillStyle = '#fee2e2';
       ctx.font = '700 15px system-ui, sans-serif';
@@ -704,12 +725,12 @@
       ctx.fillText('LIMITE MECÂNICO 180° ATINGIDO', cx, cy - 76);
     }
 
-    // 6. VR Toast notification
+    // 6. VR Toast
     if (vrState.vrToastMsg && now < vrState.vrToastUntil) {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 1.8;
-      roundRect(ctx, cx - 230, h - 122, 460, 40, 10);
+      roundRect(ctx, cx - 240, h - 122, 480, 40, 10);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#e0f2fe';
@@ -718,10 +739,10 @@
       ctx.fillText(vrState.vrToastMsg, cx, h - 102);
     }
 
-    // 7. Bottom Controller Legend (shown initially & while holding grip)
+    // 7. Bottom Controller Legend
     if (now < vrState.showHintsUntil || vrState.clutchHeld) {
-      ctx.fillStyle = 'rgba(7, 11, 18, 0.76)';
-      roundRect(ctx, 76, h - 68, w - 152, 36, 10);
+      ctx.fillStyle = 'rgba(7, 11, 18, 0.8)';
+      roundRect(ctx, 64, h - 68, w - 128, 36, 10);
       ctx.fill();
       ctx.fillStyle = '#cbd5e1';
       ctx.font = '600 14px system-ui, sans-serif';
@@ -780,12 +801,12 @@
       const gp = src.gamepad;
       if (!gp || !gp.buttons) continue;
 
-      const hand = src.handedness; // 'right' | 'left' | 'none'
+      const hand = src.handedness;
       const triggerVal = gp.buttons[0] ? (gp.buttons[0].value || (gp.buttons[0].pressed ? 1 : 0)) : 0;
       const gripVal = gp.buttons[1] ? (gp.buttons[1].value || (gp.buttons[1].pressed ? 1 : 0)) : 0;
       const stickBtn = Boolean(gp.buttons[3] && gp.buttons[3].pressed);
-      const btnPrimary = Boolean(gp.buttons[4] && gp.buttons[4].pressed);   // A (right) / X (left)
-      const btnSecondary = Boolean(gp.buttons[5] && gp.buttons[5].pressed); // B (right) / Y (left)
+      const btnPrimary = Boolean(gp.buttons[4] && gp.buttons[4].pressed);
+      const btnSecondary = Boolean(gp.buttons[5] && gp.buttons[5].pressed);
       const axisX = gp.axes && gp.axes.length >= 4 ? gp.axes[2] : (gp.axes && gp.axes[0]) || 0;
       const axisY = gp.axes && gp.axes.length >= 4 ? gp.axes[3] : (gp.axes && gp.axes[1]) || 0;
 
@@ -794,7 +815,6 @@
         if (triggerVal > 0.35) lTrig = true;
         if (gripVal > 0.55) lGrip = true;
 
-        // X -> Toggle Laser Latch
         if (btnPrimary && !vrState.prevButtons.x) {
           if (typeof toggleManualLaser === 'function') toggleManualLaser();
           pulseController(src, 0.55, 40);
@@ -802,7 +822,6 @@
         }
         vrState.prevButtons.x = btnPrimary;
 
-        // Y -> Toggle Flash Latch
         if (btnSecondary && !vrState.prevButtons.y) {
           if (typeof toggleManualLed === 'function') toggleManualLed();
           pulseController(src, 0.45, 35);
@@ -810,33 +829,28 @@
         }
         vrState.prevButtons.y = btnSecondary;
 
-        // Left Stick Press -> Recenter
         if (stickBtn && !vrState.prevButtons.stickL) {
           recenterVrView(true);
           pulseController(src, 0.7, 50);
         }
         vrState.prevButtons.stickL = stickBtn;
 
-        // Left Stick Y -> Adjust visor distance (zoom comfort)
         if (Math.abs(axisY) > 0.25) {
           vrState.visorDist = clamp(vrState.visorDist + axisY * dt * 0.9, 1.15, 2.90);
           localStorage.setItem('autoaim_vr_dist', vrState.visorDist.toFixed(2));
           ensureVisorGeometry();
         }
       } else {
-        // Right controller (or single/unknown handedness)
         rightSrc = src;
         if (triggerVal > 0.35) rTrig = true;
         if (gripVal > 0.55) rGrip = true;
 
-        // A -> Recenter (current gaze = 90°, 90°)
         if (btnPrimary && !vrState.prevButtons.a) {
           recenterVrView(true);
           pulseController(src, 0.7, 50);
         }
         vrState.prevButtons.a = btnPrimary;
 
-        // B -> Toggle Tracking Pause
         if (btnSecondary && !vrState.prevButtons.b) {
           vrState.paused = !vrState.paused;
           pulseController(src, 0.5, 40);
@@ -844,14 +858,12 @@
         }
         vrState.prevButtons.b = btnSecondary;
 
-        // Right Stick Press -> Recenter
         if (stickBtn && !vrState.prevButtons.stickR) {
           recenterVrView(true);
           pulseController(src, 0.7, 50);
         }
         vrState.prevButtons.stickR = stickBtn;
 
-        // Right Stick X -> Cycle Gain presets (1.0x / 1.25x / 1.5x / 2.0x)
         if (Math.abs(axisX) > 0.72 && now - vrState.lastStickGainTs > 420) {
           vrState.lastStickGainTs = now;
           const idx = GAIN_PRESETS.findIndex((g) => Math.abs(g - vrState.gainX) < 0.05);
@@ -866,7 +878,6 @@
       }
     }
 
-    // Apply trigger hold state with 0 ms immediate priority
     let actChanged = false;
     if (rTrig !== vrState.rightTriggerHeld) {
       vrState.rightTriggerHeld = rTrig;
@@ -884,7 +895,6 @@
       pushUnifiedManualState({ includeAngles: !state.autoAim });
     }
 
-    // Right grip = Clutch (pause tracking while held); Both grips held 0.8s = Exit VR
     vrState.clutchHeld = rGrip && !lGrip;
     if (rGrip && lGrip) {
       if (!vrState.bothGripSince) {
@@ -902,7 +912,6 @@
   /* ================= 180° × 180° PRECISION HEAD TRACKING ================= */
   function extractYawPitchFromQuat(q) {
     const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
-    // Rotate forward vector (0, 0, -1) by unit quaternion q
     const fx = -2 * (qx * qz + qw * qy);
     const fy = -2 * (qy * qz - qw * qx);
     const fz = 2 * (qx * qx + qy * qy) - 1;
@@ -950,7 +959,6 @@
       return;
     }
 
-    // Continuous unwrapped yaw with smooth zenith lock when looking near ±90° vertical
     const dYaw = wrapDeg180(yawDeg - vrState.lastRawYawDeg);
     vrState.lastRawYawDeg = yawDeg;
     const zenWeight = clamp((horizLen - 0.05) / 0.15, 0, 1);
@@ -962,13 +970,11 @@
       return;
     }
 
-    // Frame-rate independent EMA smoothing (tau: 0ms at smoothing=0 .. 60ms at smoothing=0.8)
     const tau = vrState.smoothing <= 0.01 ? 0 : vrState.smoothing * 0.075;
     const alpha = tau <= 0.0005 ? 1.0 : 1.0 - Math.exp(-dt / tau);
     vrState.smoothYawDeg += (vrState.unwrappedYawDeg - vrState.smoothYawDeg) * alpha;
     vrState.smoothPitchDeg += (relPitchDeg - vrState.smoothPitchDeg) * alpha;
 
-    // Exact 180° H × 180° V mapping respecting AutoAIMTurret axis convention
     const dirX = state.invertX ? 1.0 : -1.0;
     const dirY = state.invertY ? 1.0 : -1.0;
     const rawX = 90.0 + dirX * vrState.smoothYawDeg * vrState.gainX;
@@ -987,7 +993,6 @@
     vrState.targetX = clampedX;
     vrState.targetY = clampedY;
 
-    // Deadband eliminates micro-tremor so ESP32 Auto-Detach works smoothly when still
     const dx = Math.abs(clampedX - vrState.lastSentX);
     const dy = Math.abs(clampedY - vrState.lastSentY);
     const hitHardEdge =
@@ -1007,7 +1012,7 @@
     }
   }
 
-  /* ================= WEBXR STEREO RENDER LOOP (72/90/120 Hz) ================= */
+  /* ================= WEBXR STEREO RENDER LOOP ================= */
   function drawTexturedMesh(gl, progInfo, geom, mvp, tex, alpha) {
     gl.useProgram(progInfo.prog);
     gl.uniformMatrix4fv(progInfo.uMvp, false, mvp);
@@ -1024,6 +1029,11 @@
 
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, geom.ibo);
     gl.drawElements(gl.TRIANGLES, geom.count, gl.UNSIGNED_SHORT, 0);
+
+    gl.disableVertexAttribArray(progInfo.aPos);
+    gl.disableVertexAttribArray(progInfo.aUv);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
   }
 
   function drawCageMesh(gl, progInfo, geom, mvp) {
@@ -1035,6 +1045,10 @@
     gl.enableVertexAttribArray(progInfo.aCol);
     gl.vertexAttribPointer(progInfo.aCol, 4, gl.FLOAT, false, 28, 12);
     gl.drawArrays(gl.LINES, 0, geom.count);
+
+    gl.disableVertexAttribArray(progInfo.aPos);
+    gl.disableVertexAttribArray(progInfo.aCol);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
   function onXRFrame(time, frame) {
@@ -1048,92 +1062,98 @@
       : 1 / 72;
     vrState.lastFrameTime = now;
 
-    // 1. Poll Quest 3S Touch Plus controllers
-    pollQuestControllers(session, now, dt);
+    // 1. Poll controllers (isolated try/catch)
+    try {
+      pollQuestControllers(session, now, dt);
+    } catch (e) {
+      vrState.lastRenderError = `CTRL: ${e.message || e}`;
+    }
 
-    // 2. Get Viewer Pose & run 180°×180° Head Tracking
+    // 2. Get Viewer Pose & run Head Tracking
     const pose = frame.getViewerPose(vrState.refSpace);
     if (!pose) return;
-    processHeadPose(pose, dt, session);
+
+    try {
+      processHeadPose(pose, dt, session);
+    } catch (e) {
+      vrState.lastRenderError = `POSE: ${e.message || e}`;
+    }
 
     const gl = vrState.gl;
     const glLayer = session.renderState.baseLayer;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, glLayer.framebuffer);
+    if (!gl || !glLayer) return;
 
-    // 3. Upload latest video frame (off-thread ImageBitmap preferred, <img> fallback)
-    if (vrState.pendingBitmap) {
-      const bmp = vrState.pendingBitmap;
-      vrState.pendingBitmap = null;
-      if (bmp.width > 0 && bmp.height > 0) {
-        const aspect = bmp.width / bmp.height;
-        if (Math.abs(aspect - vrState.videoAspect) > 0.02) {
-          vrState.videoAspect = aspect;
-          ensureVisorGeometry();
-        }
-        gl.bindTexture(gl.TEXTURE_2D, vrState.videoTex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
-      }
-      try { bmp.close(); } catch (_e) {}
-    } else if (vrState.videoFramesRx === 0) {
-      const img = document.getElementById('videoFeed');
-      if (img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        const aspect = img.naturalWidth / img.naturalHeight;
-        if (Math.abs(aspect - vrState.videoAspect) > 0.02) {
-          vrState.videoAspect = aspect;
-          ensureVisorGeometry();
-        }
-        try {
+    try {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, glLayer.framebuffer);
+
+      // 3. Upload latest video frame
+      if (vrState.pendingBitmap) {
+        const bmp = vrState.pendingBitmap;
+        vrState.pendingBitmap = null;
+        const bw = bmp.width || bmp.naturalWidth || 0;
+        const bh = bmp.height || bmp.naturalHeight || 0;
+        if (bw > 0 && bh > 0) {
+          const aspect = bw / bh;
+          if (Math.abs(aspect - vrState.videoAspect) > 0.02) {
+            vrState.videoAspect = aspect;
+            ensureVisorGeometry();
+          }
           gl.bindTexture(gl.TEXTURE_2D, vrState.videoTex);
           gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        } catch (_e) {}
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp);
+        }
+        if (typeof bmp.close === 'function') {
+          try { bmp.close(); } catch (_e) {}
+        }
       }
-    }
 
-    // 4. Redraw 2D Tactical HUD texture at ~20 Hz (zero waste at 90/120 Hz)
-    if (now - vrState.lastHudDrawTs >= 50) {
-      vrState.lastHudDrawTs = now;
-      drawVrHud(now);
-      gl.bindTexture(gl.TEXTURE_2D, vrState.hudTex);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vrState.hudCanvas);
-    }
+      // 4. Redraw 2D Tactical HUD texture at ~20 Hz
+      if (now - vrState.lastHudDrawTs >= 50) {
+        vrState.lastHudDrawTs = now;
+        drawVrHud(now);
+        gl.bindTexture(gl.TEXTURE_2D, vrState.hudTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, vrState.hudCanvas);
+      }
 
-    // 5. Render Left + Right Eye Views
-    const isAr = vrState.sessionMode === 'immersive-ar';
-    gl.clearColor(isAr ? 0.0 : 0.02, isAr ? 0.0 : 0.035, isAr ? 0.0 : 0.06, isAr ? 0.0 : 1.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.disable(gl.CULL_FACE);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      // 5. Explicit clean GL state every frame
+      const isAr = vrState.sessionMode === 'immersive-ar';
+      gl.disable(gl.SCISSOR_TEST);
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(true);
+      gl.depthFunc(gl.LEQUAL);
+      gl.clearDepth(1.0);
+      gl.clearColor(isAr ? 0.0 : 0.025, isAr ? 0.0 : 0.045, isAr ? 0.0 : 0.08, isAr ? 0.0 : 1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.disable(gl.CULL_FACE);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
-    const headMat = pose.transform.matrix;
-    const cageMat = rotYMat4((-vrState.refYawDeg * Math.PI) / 180);
+      const headMat = pose.transform.matrix;
+      const cageMat = rotYMat4((-vrState.refYawDeg * Math.PI) / 180);
 
-    for (const view of pose.views) {
-      const vp = glLayer.getViewport(view);
-      gl.viewport(vp.x, vp.y, vp.width, vp.height);
+      for (const view of pose.views) {
+        const vp = glLayer.getViewport(view);
+        gl.viewport(vp.x, vp.y, vp.width, vp.height);
 
-      const viewMat = view.transform.inverse.matrix;
-      const projMat = view.projectionMatrix;
-      const vpMat = mulMat4(projMat, viewMat);
+        const viewMat = view.transform.inverse.matrix;
+        const projMat = view.projectionMatrix;
+        const vpMat = mulMat4(projMat, viewMat);
 
-      // (a) World-locked 180°×180° spatial reference cage
-      if (vrState.showCage && !isAr) {
+        if (vrState.showCage && !isAr) {
+          gl.disable(gl.DEPTH_TEST);
+          drawCageMesh(gl, vrState.lineProg, vrState.cageGeom, mulMat4(vpMat, cageMat));
+        }
+
+        gl.enable(gl.DEPTH_TEST);
+        const headMvp = mulMat4(vpMat, headMat);
+        drawTexturedMesh(gl, vrState.texProg, vrState.visorGeom, headMvp, vrState.videoTex, 1.0);
+
         gl.disable(gl.DEPTH_TEST);
-        const cageMvp = mulMat4(vpMat, cageMat);
-        drawCageMesh(gl, vrState.lineProg, vrState.cageGeom, cageMvp);
+        drawTexturedMesh(gl, vrState.texProg, vrState.hudGeom, headMvp, vrState.hudTex, 1.0);
       }
-
-      // (b) Head-locked curved video visor (proper stereo IPD convergence!)
-      gl.enable(gl.DEPTH_TEST);
-      const headMvp = mulMat4(vpMat, headMat);
-      drawTexturedMesh(gl, vrState.texProg, vrState.visorGeom, headMvp, vrState.videoTex, 1.0);
-
-      // (c) Head-locked tactical HUD overlay (5 cm closer for clean stereo depth)
-      gl.disable(gl.DEPTH_TEST);
-      drawTexturedMesh(gl, vrState.texProg, vrState.hudGeom, headMvp, vrState.hudTex, 1.0);
+    } catch (e) {
+      vrState.lastRenderError = `GL: ${e.message || e}`;
     }
   }
 
@@ -1141,11 +1161,10 @@
   async function startWebXRSession(modeOverride = null) {
     const mode = modeOverride || vrState.sessionMode || 'immersive-vr';
     if (!navigator.xr) {
-      showToast('WebXR indisponível neste navegador. Use HTTPS no Meta Quest 3S.');
+      showToast('WebXR indisponível. Abra via HTTPS no Meta Quest 3S.');
       return false;
     }
 
-    // Leave Pointer Lock / Game Mode cleanly before entering VR
     if (state.pointerLocked && document.exitPointerLock) {
       try { document.exitPointerLock(); } catch (_e) {}
     }
@@ -1153,15 +1172,18 @@
       exitGameMode();
     }
 
+    let session = null;
     try {
-      initWebGLForXR();
-      if (typeof vrState.gl.makeXRCompatible === 'function') {
-        await vrState.gl.makeXRCompatible();
-      }
-
-      const session = await navigator.xr.requestSession(mode, {
-        optionalFeatures: ['local', 'local-floor', 'hand-tracking'],
+      // CRITICAL FOR META QUEST 3S: requestSession MUST be the VERY FIRST await
+      // inside the user click gesture (before gl.makeXRCompatible)!
+      session = await navigator.xr.requestSession(mode, {
+        optionalFeatures: ['local-floor', 'hand-tracking'],
       });
+
+      const gl = initWebGLForXR();
+      if (typeof gl.makeXRCompatible === 'function') {
+        await gl.makeXRCompatible();
+      }
 
       vrState.session = session;
       vrState.sessionMode = mode;
@@ -1171,66 +1193,52 @@
       vrState.clutchHeld = false;
       vrState.calibrated = false;
       vrState.lastFrameTime = 0;
+      vrState.lastRenderError = '';
       vrState.showHintsUntil = performance.now() + 8000;
       vrState.prevButtons = { a: false, b: false, x: false, y: false, stickL: false, stickR: false };
 
       closeVrModal();
 
-      // Switch turret to Manual mode & center ready for 180x180 head tracking
       if (state.autoAim && typeof setOperatingMode === 'function') {
         setOperatingMode(false, { silent: true });
       }
       sf.sendAngles = true;
 
-      // Bind hand-tracking / gaze select events (pinch to fire Laser / Flash!)
       session.addEventListener('selectstart', (ev) => {
         const hand = ev.inputSource && ev.inputSource.handedness;
-        if (hand === 'left') {
-          state.vrLedHeld = true;
-        } else {
-          state.vrLaserHeld = true;
-        }
+        if (hand === 'left') state.vrLedHeld = true;
+        else state.vrLaserHeld = true;
         if (typeof pushUnifiedManualState === 'function') {
           pushUnifiedManualState({ includeAngles: !state.autoAim });
         }
       });
       session.addEventListener('selectend', (ev) => {
         const hand = ev.inputSource && ev.inputSource.handedness;
-        if (hand === 'left') {
-          state.vrLedHeld = false;
-        } else {
-          state.vrLaserHeld = false;
-        }
+        if (hand === 'left') state.vrLedHeld = false;
+        else state.vrLaserHeld = false;
         if (typeof pushUnifiedManualState === 'function') {
           pushUnifiedManualState({ includeAngles: !state.autoAim });
         }
       });
       session.addEventListener('squeeze', () => {
-        // Hand-tracking squeeze gesture recenters gaze
         recenterVrView(true);
       });
       session.addEventListener('end', onXRSessionEnded);
 
-      let scaleFactor = 1.0;
-      if (typeof XRWebGLLayer !== 'undefined' && typeof XRWebGLLayer.getNativeFramebufferScaleFactor === 'function') {
-        scaleFactor = Math.min(1.25, XRWebGLLayer.getNativeFramebufferScaleFactor(session));
-      }
-      const glLayer = new XRWebGLLayer(session, vrState.gl, {
-        framebufferScaleFactor: scaleFactor,
-        alpha: mode === 'immersive-ar',
-        antialias: true,
-        depth: true,
+      // Native XRWebGLLayer defaults guarantee 100% FBO compatibility on Quest 3S
+      const glLayer = new XRWebGLLayer(session, gl);
+      session.updateRenderState({
+        baseLayer: glLayer,
+        depthNear: 0.1,
+        depthFar: 50.0,
       });
-      session.updateRenderState({ baseLayer: glLayer });
 
-      // Prefer 'local' reference space (origin at head level, ideal for seated/standing 180° tracking)
       try {
         vrState.refSpace = await session.requestReferenceSpace('local');
       } catch (_e) {
         vrState.refSpace = await session.requestReferenceSpace('viewer');
       }
 
-      // Listen for Quest system Recenter button (holding Meta button!)
       if (vrState.refSpace && typeof vrState.refSpace.addEventListener === 'function') {
         vrState.refSpace.addEventListener('reset', () => {
           recenterVrView(true);
@@ -1245,8 +1253,11 @@
     } catch (err) {
       vrState.active = false;
       state.vrActive = false;
+      if (session) {
+        try { await session.end(); } catch (_e) {}
+      }
       console.error('[VR] Falha ao iniciar sessão WebXR:', err);
-      showToast(`Não foi possível iniciar WebXR: ${err.message || err}`, 3600);
+      showToast(`Erro ao iniciar WebXR: ${err.message || err}`, 4000);
       renderVrButtons();
       return false;
     }
@@ -1264,7 +1275,6 @@
     state.vrLedHeld = false;
     stopVrVideoPump();
 
-    // Fail-safe: turn off momentary laser/flash on VR exit
     if (typeof pushUnifiedManualState === 'function') {
       pushUnifiedManualState({ includeAngles: !state.autoAim });
     }
@@ -1381,7 +1391,6 @@
       vrState.gyroRefAlpha = ev.alpha;
       vrState.gyroRefBeta = ev.beta;
     }
-    // Alpha increases counter-clockwise -> negate for right-positive yaw
     const relYaw = -wrapDeg180(ev.alpha - vrState.gyroRefAlpha);
     const relPitch = clamp(ev.beta - vrState.gyroRefBeta, -90, 90);
     applyPreviewAngles(relYaw, relPitch);
@@ -1423,9 +1432,8 @@
     showToast('Centro VR recalibrado (90° / 90°)');
   }
 
-  /* ================= MODAL & SETTINGS UI ================= */
+  /* ================= MODAL & SETTINGS UI (SINGLE-PORT 5000) ================= */
   async function detectVrCapabilities() {
-    // 1. Fetch server HTTPS info for Quest 3S one-click HTTPS redirect
     try {
       const r = await fetch('/api/vr_info', { cache: 'no-store' });
       if (r.ok) {
@@ -1433,7 +1441,6 @@
       }
     } catch (_e) {}
 
-    // 2. Check WebXR support (Meta Quest 3S Browser exposes navigator.xr on HTTPS)
     if (navigator.xr && typeof navigator.xr.isSessionSupported === 'function') {
       try {
         vrState.xrSupportedVr = await navigator.xr.isSessionSupported('immersive-vr');
@@ -1470,15 +1477,15 @@
     const arOpt = document.getElementById('vrModeArBtn');
 
     const isSecure = Boolean(window.isSecureContext);
-    const sslPort = (vrState.vrInfo && vrState.vrInfo.ssl_port) || 5443;
+    const port = (vrState.vrInfo && vrState.vrInfo.port) || location.port || 5000;
     const httpsEnabled = Boolean(vrState.vrInfo && vrState.vrInfo.https_enabled);
     const bestHttpsUrl =
       (vrState.vrInfo && vrState.vrInfo.https_urls && vrState.vrInfo.https_urls[0]) ||
-      `https://${location.hostname}:${sslPort}/`;
-    const currentHostHttps = `https://${location.hostname}:${sslPort}${location.pathname}`;
+      `https://${location.hostname}:${port}/`;
+    const samePortHttps = `https://${location.host}${location.pathname}`;
 
     if (lanUrlCode) lanUrlCode.textContent = bestHttpsUrl;
-    if (httpsLink) httpsLink.href = currentHostHttps;
+    if (httpsLink) httpsLink.href = samePortHttps;
 
     if (arOpt) {
       arOpt.disabled = !vrState.xrSupportedAr;
@@ -1503,18 +1510,18 @@
       if (statusBanner) {
         statusBanner.className = 'vr-status-banner warn';
         statusBanner.innerHTML =
-          '<strong>HTTPS necessário no Meta Quest 3S:</strong> o navegador do Quest só libera WebXR (<code>navigator.xr</code>) em conexões <b>HTTPS</b>.';
+          '<strong>Ative HTTPS na mesma porta (:5000):</strong> o navegador do Meta Quest 3S só libera WebXR em <b>https://</b> (mesmo endereço, sem trocar de porta).';
       }
       if (httpsBox) httpsBox.classList.toggle('hidden', !httpsEnabled);
       if (btnLaunch) {
         btnLaunch.disabled = true;
-        btnLaunch.textContent = 'WebXR requer HTTPS (:5443)';
+        btnLaunch.textContent = 'WebXR requer https://';
       }
     } else {
       if (statusBanner) {
         statusBanner.className = 'vr-status-banner info';
         statusBanner.innerHTML =
-          '<strong>Headset WebXR não detectado neste dispositivo.</strong> Abra o endereço HTTPS abaixo no navegador do <b>Meta Quest 3S</b> ou teste agora no <b>Preview 180°×180°</b>.';
+          '<strong>Headset WebXR não detectado neste dispositivo.</strong> Abra o endereço abaixo no navegador do <b>Meta Quest 3S</b> ou teste agora no <b>Preview 180°×180°</b>.';
       }
       if (httpsBox) httpsBox.classList.add('hidden');
       if (btnLaunch) {
@@ -1523,7 +1530,6 @@
       }
     }
 
-    // Sync controls inside modal
     document.querySelectorAll('#vrGainSeg .seg-btn').forEach((b) => {
       b.classList.toggle('active', Math.abs(parseFloat(b.dataset.gain) - vrState.gainX) < 0.05);
     });
@@ -1614,7 +1620,7 @@
     if (!txt) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(txt).then(
-        () => showToast('URL HTTPS copiada! Cole no navegador do Quest 3S.'),
+        () => showToast('URL copiada! Cole no navegador do Quest 3S.'),
         () => showToast(txt)
       );
     } else {
@@ -1648,7 +1654,6 @@
       surface.addEventListener('pointercancel', endDrag);
     }
 
-    // Preview hold Laser / Flash buttons
     const bindPrevHold = (id, key) => {
       const btn = document.getElementById(id);
       if (!btn) return;
@@ -1691,12 +1696,6 @@
   };
 
   window.enterVrMode = function () {
-    // On Meta Quest 3S (HTTPS + WebXR ready), open modal OR launch directly?
-    // Opening the VR launch modal lets the user pick VR vs Passthrough MR & 1:1 gain,
-    // OR clicking the big launch button starts WebXR in 1 tap (preserving user-gesture requirement!).
-    // Even better: if user holds Shift or already opened from modal, launch directly;
-    // on Quest 3S clicking "Modo VR" launches WebXR IMMEDIATELY with 1 tap for impeccable usability,
-    // while a small gear icon (or non-XR device) opens the VR Settings / HTTPS modal!
     if (vrState.active || vrState.previewActive) {
       exitVrMode();
       return;

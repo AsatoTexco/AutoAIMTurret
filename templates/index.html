@@ -1070,17 +1070,17 @@
       <div class="vr-modal-body">
         <div id="vrCapBanner" class="vr-status-banner info">Verificando compatibilidade WebXR...</div>
 
-        <!-- One-click HTTPS switch for Meta Quest 3S -->
+        <!-- One-click HTTPS switch (same port 5000) -->
         <div id="vrHttpsBox" class="vr-https-box hidden">
-          <p>Para ativar WebXR no <b>Meta Quest 3S</b>, abra a versão HTTPS (aceite o certificado local uma vez em <i>Avançado → Prosseguir</i>):</p>
-          <a id="vrHttpsLink" href="#" class="vr-https-btn">Abrir em HTTPS (:5443) Agora</a>
+          <p>Para ativar WebXR no <b>Meta Quest 3S</b>, recarregue esta mesma página em <b>HTTPS</b> (aceite o certificado local uma vez em <i>Avançado → Prosseguir</i>):</p>
+          <a id="vrHttpsLink" href="#" class="vr-https-btn">Recarregar em HTTPS (mesma porta)</a>
         </div>
 
         <!-- LAN HTTPS URL for Quest 3S Browser -->
         <div class="vr-lan-box">
-          <div class="vr-lan-label">Endereço HTTPS para abrir no navegador do Meta Quest 3S:</div>
+          <div class="vr-lan-label">Endereço único para abrir no navegador do Meta Quest 3S (mesma porta 5000):</div>
           <div class="vr-lan-row">
-            <code id="vrLanUrlCode">https://localhost:5443/</code>
+            <code id="vrLanUrlCode">https://localhost:5000/</code>
             <button type="button" class="vr-copy-btn" onclick="vrMode.copyLanUrl()">Copiar</button>
           </div>
         </div>

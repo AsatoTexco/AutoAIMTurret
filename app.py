@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 import cv2
-from flask import Flask, Response, jsonify, render_template, request
-from werkzeug.serving import WSGIRequestHandler, make_server
+from flask import Flask, Response, jsonify, redirect, render_template, request
+from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler
 
 from turret_controller import (
     DEFAULT_STREAM_URL,
@@ -35,6 +35,14 @@ class QuietStatusRequestHandler(WSGIRequestHandler):
     disable_nagle_algorithm = True
     _QUIET_PATHS = ("/api/status", "/servo", "/api/frame.jpg", "/api/vr_info")
 
+    def make_environ(self):
+        env = super().make_environ()
+        if isinstance(self.connection, ssl.SSLSocket):
+            env["wsgi.url_scheme"] = "https"
+        else:
+            env["wsgi.url_scheme"] = "http"
+        return env
+
     def log_request(self, code="-", size="-"):
         path = (getattr(self, "path", "") or "").split("?", 1)[0]
         try:
@@ -46,12 +54,36 @@ class QuietStatusRequestHandler(WSGIRequestHandler):
         super().log_request(code, size)
 
 
+class DualProtocolWSGIServer(ThreadedWSGIServer):
+    """Single-port HTTP + HTTPS server on port 5000 (auto-detects TLS ClientHello 0x16)."""
+
+    def __init__(self, host, port, flask_app, dual_ssl_ctx=None, **kwargs):
+        self._dual_ssl_ctx = dual_ssl_ctx
+        super().__init__(host, port, flask_app, **kwargs)
+
+    def process_request_thread(self, request, client_address):
+        if self._dual_ssl_ctx is not None:
+            try:
+                request.settimeout(3.0)
+                first = request.recv(1, socket.MSG_PEEK)
+                request.settimeout(None)
+                if not first:
+                    self.shutdown_request(request)
+                    return
+                if first == b"\x16":
+                    request = self._dual_ssl_ctx.wrap_socket(request, server_side=True)
+            except (ssl.SSLError, OSError):
+                self.shutdown_request(request)
+                return
+        super().process_request_thread(request, client_address)
+
+
 app = Flask(__name__)
 engine: Optional[AutoAimEngine] = None
-_https_server = None
+_web_server = None
 _vr_server_info = {
     "https_enabled": False,
-    "ssl_port": 0,
+    "port": 5000,
     "lan_ips": [],
     "https_urls": [],
 }
@@ -176,6 +208,21 @@ def _ensure_self_signed_cert(cert_dir: Path, lan_ips: List[str]) -> Optional[Tup
     except Exception as exc:
         print(f"[AutoAIM][VR] HTTPS desativado (não foi possível gerar certificado: {exc})")
         return None
+
+
+@app.before_request
+def redirect_lan_http_to_https():
+    """Keep everything on ONE port (5000): redirect LAN browser page loads from HTTP -> HTTPS."""
+    if (
+        _vr_server_info["https_enabled"]
+        and request.scheme == "http"
+        and request.method == "GET"
+        and request.path == "/"
+    ):
+        host_only = (request.host or "").split(":", 1)[0].lower()
+        if host_only not in ("localhost", "127.0.0.1", "::1", ""):
+            return redirect(f"https://{request.host}/", code=307)
+    return None
 
 
 @app.after_request
@@ -332,8 +379,26 @@ def api_vr_info():
 def api_frame_jpg():
     if engine is None:
         return Response(b"", status=503, mimetype="image/jpeg")
-    jpg, fid = engine.get_annotated_jpeg()
-    if jpg is None:
+    after_raw = request.args.get("after")
+    after_id = -1
+    if after_raw is not None:
+        try:
+            after_id = int(after_raw)
+        except ValueError:
+            after_id = -1
+
+    engine.register_video_client()
+    try:
+        if after_id >= 0:
+            jpg, fid = engine.wait_for_annotated_jpeg(after_id, timeout=0.45)
+        else:
+            jpg, fid = engine.get_annotated_jpeg()
+            if jpg is None:
+                jpg, fid = engine.wait_for_annotated_jpeg(-1, timeout=0.45)
+    finally:
+        engine.unregister_video_client()
+
+    if jpg is None or (after_id >= 0 and fid == after_id):
         return Response(b"", status=204)
     resp = Response(jpg, status=200, mimetype="image/jpeg")
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -407,13 +472,13 @@ def api_action():
 
 
 def _cleanup() -> None:
-    global engine, _https_server
-    if _https_server is not None:
+    global engine, _web_server
+    if _web_server is not None:
         try:
-            _https_server.shutdown()
+            _web_server.shutdown()
         except Exception:
             pass
-        _https_server = None
+        _web_server = None
     if engine is not None:
         engine.stop()
         engine = None
@@ -429,19 +494,13 @@ def main() -> None:
     parser.add_argument("--turret-url", default=DEFAULT_TURRET_URL, help="Base URL da torreta ESP32-CAM")
     parser.add_argument("--stream-url", default=DEFAULT_STREAM_URL, help="URL do stream MJPEG da torreta")
     parser.add_argument("--host", default="0.0.0.0", help="Host do servidor web Flask")
-    parser.add_argument("--port", type=int, default=5000, help="Porta HTTP do servidor web Flask")
-    parser.add_argument(
-        "--ssl-port",
-        type=int,
-        default=int(os.environ.get("AUTOAIM_SSL_PORT", "5443")),
-        help="Porta HTTPS para WebXR (Meta Quest 3S). Use 0 para desativar.",
-    )
-    parser.add_argument("--no-ssl", action="store_true", help="Desativar servidor HTTPS auxiliar para WebXR")
+    parser.add_argument("--port", type=int, default=5000, help="Porta única HTTP + HTTPS (WebXR) do servidor")
+    parser.add_argument("--no-ssl", action="store_true", help="Desativar HTTPS automático na porta principal")
     parser.add_argument("--no-auto-aim", action="store_true", help="Iniciar em modo manual")
     parser.add_argument("--show-window", action="store_true", help="Exibir janela nativa OpenCV (cv2.imshow)")
     args = parser.parse_args()
 
-    global engine, _https_server
+    global engine, _web_server
     engine = AutoAimEngine(
         stream_url=args.stream_url,
         turret_url=args.turret_url,
@@ -456,54 +515,47 @@ def main() -> None:
     engine.start()
     lan_ips = _get_lan_ips()
     _vr_server_info["lan_ips"] = lan_ips
+    _vr_server_info["port"] = args.port
     _vr_server_info["https_enabled"] = False
-    _vr_server_info["ssl_port"] = 0
     _vr_server_info["https_urls"] = []
 
-    if not args.no_ssl and args.ssl_port > 0:
+    ssl_ctx = None
+    if not args.no_ssl:
         cert_dir = Path(__file__).resolve().parent / "certs"
         cert_pair = _ensure_self_signed_cert(cert_dir, lan_ips)
         if cert_pair is not None:
             try:
                 ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                 ssl_ctx.load_cert_chain(certfile=cert_pair[0], keyfile=cert_pair[1])
-                _https_server = make_server(
-                    args.host,
-                    args.ssl_port,
-                    app,
-                    threaded=True,
-                    request_handler=QuietStatusRequestHandler,
-                    ssl_context=ssl_ctx,
-                )
-                https_thread = threading.Thread(target=_https_server.serve_forever, daemon=True)
-                https_thread.start()
-                https_urls = [f"https://{ip}:{args.ssl_port}/" for ip in lan_ips]
-                https_urls.append(f"https://localhost:{args.ssl_port}/")
+                https_urls = [f"https://{ip}:{args.port}/" for ip in lan_ips]
+                https_urls.append(f"https://localhost:{args.port}/")
                 _vr_server_info["https_enabled"] = True
-                _vr_server_info["ssl_port"] = args.ssl_port
                 _vr_server_info["https_urls"] = https_urls
             except Exception as exc:
-                print(f"[AutoAIM][VR] Não foi possível iniciar HTTPS na porta {args.ssl_port}: {exc}")
+                ssl_ctx = None
+                print(f"[AutoAIM][VR] Não foi possível ativar HTTPS na porta {args.port}: {exc}")
+
+    _web_server = DualProtocolWSGIServer(
+        args.host,
+        args.port,
+        app,
+        dual_ssl_ctx=ssl_ctx,
+        handler=QuietStatusRequestHandler,
+    )
 
     print(
         f"[AutoAIM] Stream: {args.stream_url} | Controle WS: {args.turret_url}/ws | "
         f"CMD/Fallback: {args.turret_url}/cmd"
     )
-    print(f"[AutoAIM] Dashboard Web (HTTP):  http://localhost:{args.port}/")
+    print(f"[AutoAIM] Dashboard Web (porta única {args.port}): http://localhost:{args.port}/")
     if _vr_server_info["https_enabled"]:
         for u in _vr_server_info["https_urls"]:
-            print(f"[AutoAIM] Modo VR Quest 3S (HTTPS): {u}")
+            print(f"[AutoAIM] Acesso LAN & Modo VR Quest 3S (mesma porta {args.port}): {u}")
 
     if args.show_window:
         engine.set_window_enabled(True)
         flask_thread = threading.Thread(
-            target=lambda: app.run(
-                host=args.host,
-                port=args.port,
-                threaded=True,
-                use_reloader=False,
-                request_handler=QuietStatusRequestHandler,
-            ),
+            target=_web_server.serve_forever,
             daemon=True,
         )
         flask_thread.start()
@@ -520,13 +572,7 @@ def main() -> None:
             cv2.destroyAllWindows()
             _cleanup()
     else:
-        app.run(
-            host=args.host,
-            port=args.port,
-            threaded=True,
-            use_reloader=False,
-            request_handler=QuietStatusRequestHandler,
-        )
+        _web_server.serve_forever()
 
 
 if __name__ == "__main__":
