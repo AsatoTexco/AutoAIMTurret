@@ -7,24 +7,8 @@ const RES_NAMES = {
   0: 'QVGA (320×240)',
   1: 'CIF (400×296)',
   2: 'VGA (640×480)',
-  3: 'SVGA (800×600)',
 };
-const RES_NAMES_WIDE = {
-  0: 'QVGA (320×176 · 16:9)',
-  1: 'CIF (400×224 · 16:9)',
-  2: 'VGA (640×352 · 16:9)',
-  3: 'SVGA (800×448 · 16:9)',
-};
-const RES_SUBS_4X3 = { 0: '320×240', 1: '400×296', 2: '640×480', 3: '800×600' };
-const RES_SUBS_WIDE = { 0: '320×176 · 16:9', 1: '400×224 · 16:9', 2: '640×352 · 16:9', 3: '800×448 · 16:9' };
-const CAM_GAIN_NAMES = {
-  0: '2x',
-  1: '4x',
-  2: '8x',
-  3: '16x',
-  4: '32x',
-  5: '64x',
-};
+const RES_SUBS = { 0: '320×240', 1: '400×296', 2: '640×480' };
 
 /**
  * Single-Flight HTTP dispatcher for real-time GET /servo (x, y, laser, led only).
@@ -259,16 +243,10 @@ const state = {
   aimMode: 'center',
   rotation: 90,
   resolution: 2,
-  camWide: true,
-  camQual: 12,
-  camBri: 0,
-  camAe: 0,
-  camSat: -1,
-  camGain: 2,
-  camDenoise: 4,
-  camNight: false,
+  camQual: 14,
   servoSmooth: 1,
-  servoIdle: 3000,
+  servoIdle: 1500,
+  hwTransport: 'WS',
   lastCamSentAt: 0,
   autoFireLaser: true,
   autoFireLed: false,
@@ -1020,8 +998,9 @@ function onTouchSensInput(val) {
 }
 
 function formatTransportMeta() {
-  const idleLabel = state.servoIdle === 0 ? 'Torque Firme' : `Detach ${Math.round(state.servoIdle / 1000)}s`;
-  return `HTTP keep-alive · ${state.hwMoveIntervalMs} ms · MCPWM 1µs · ${idleLabel}`;
+  const idleLabel = state.servoIdle === 0 ? 'Torque Firme' : `Detach ${(state.servoIdle / 1000).toFixed(state.servoIdle % 1000 ? 1 : 0)}s`;
+  const link = state.hwTransport === 'WS' ? 'WS /ws' : 'HTTP /cmd';
+  return `${link} · ${state.hwMoveIntervalMs} ms · MCPWM 1µs · ${idleLabel}`;
 }
 
 function onHwMoveIntervalInput(val) {
@@ -1156,38 +1135,9 @@ function updateLabels() {
   });
 
   const qualEl = document.getElementById('camQual');
-  const briEl = document.getElementById('camBri');
-  const aeEl = document.getElementById('camAe');
-  const satEl = document.getElementById('camSat');
-  const gainEl = document.getElementById('camGain');
-  const dnEl = document.getElementById('camDenoise');
-  const qualVal = qualEl ? parseInt(qualEl.value, 10) : state.camQual;
-  const briVal = briEl ? parseInt(briEl.value, 10) : state.camBri;
-  const aeVal = aeEl ? parseInt(aeEl.value, 10) : state.camAe;
-  const satVal = satEl ? parseInt(satEl.value, 10) : state.camSat;
-  const gainVal = gainEl ? parseInt(gainEl.value, 10) : state.camGain;
-  const dnVal = dnEl ? parseInt(dnEl.value, 10) : state.camDenoise;
   if (qualEl) {
-    document.getElementById('camQualVal').textContent = String(qualVal);
+    document.getElementById('camQualVal').textContent = String(parseInt(qualEl.value, 10));
   }
-  if (briEl) {
-    document.getElementById('camBriVal').textContent = briVal > 0 ? `+${briVal}` : String(briVal);
-  }
-  if (aeEl) {
-    document.getElementById('camAeVal').textContent = aeVal > 0 ? `+${aeVal}` : String(aeVal);
-  }
-  if (satEl) {
-    document.getElementById('camSatVal').textContent = satVal > 0 ? `+${satVal}` : String(satVal);
-  }
-  if (gainEl) {
-    document.getElementById('camGainVal').textContent = CAM_GAIN_NAMES[gainVal] || `${gainVal}`;
-  }
-  if (dnEl) {
-    document.getElementById('camDenoiseVal').textContent = String(dnVal);
-  }
-  document.querySelectorAll('#camGainPresets .preset-chip').forEach((btn) => {
-    btn.classList.toggle('active', parseInt(btn.dataset.gain, 10) === gainVal);
-  });
 }
 
 function onDiscordConfigChange() {
@@ -1333,34 +1283,13 @@ function setRotation(rot) {
 async function sendCamCommand(patch = {}) {
   const params = new URLSearchParams();
   if (patch.res !== undefined && patch.res !== null) {
-    params.set('res', String(Math.max(0, Math.min(3, parseInt(patch.res, 10)))));
-  }
-  if (patch.wide !== undefined && patch.wide !== null) {
-    params.set('wide', patch.wide ? '1' : '0');
+    params.set('res', String(Math.max(0, Math.min(2, parseInt(patch.res, 10)))));
   }
   if (patch.qual !== undefined && patch.qual !== null) {
-    params.set('qual', String(Math.max(10, Math.min(40, parseInt(patch.qual, 10)))));
-  }
-  if (patch.bri !== undefined && patch.bri !== null) {
-    params.set('bri', String(Math.max(-3, Math.min(3, parseInt(patch.bri, 10)))));
-  }
-  if (patch.ae !== undefined && patch.ae !== null) {
-    params.set('ae', String(Math.max(-5, Math.min(5, parseInt(patch.ae, 10)))));
-  }
-  if (patch.sat !== undefined && patch.sat !== null) {
-    params.set('sat', String(Math.max(-2, Math.min(2, parseInt(patch.sat, 10)))));
-  }
-  if (patch.gain !== undefined && patch.gain !== null) {
-    params.set('gain', String(Math.max(0, Math.min(5, parseInt(patch.gain, 10)))));
-  }
-  if (patch.denoise !== undefined && patch.denoise !== null) {
-    params.set('denoise', String(Math.max(0, Math.min(8, parseInt(patch.denoise, 10)))));
-  }
-  if (patch.night !== undefined && patch.night !== null) {
-    params.set('night', patch.night ? '1' : '0');
+    params.set('qual', String(Math.max(10, Math.min(35, parseInt(patch.qual, 10)))));
   }
   if (patch.smooth !== undefined && patch.smooth !== null) {
-    params.set('smooth', String(Math.max(0, Math.min(2, parseInt(patch.smooth, 10)))));
+    params.set('smooth', String(Math.max(0, Math.min(1, parseInt(patch.smooth, 10)))));
   }
   if (patch.idle !== undefined && patch.idle !== null) {
     params.set('idle', String(Math.max(0, Math.min(10000, parseInt(patch.idle, 10)))));
@@ -1371,7 +1300,7 @@ async function sendCamCommand(patch = {}) {
   state.lastCamSentAt = performance.now();
   const url = `/cam?${qs}`;
   const elProto = document.getElementById('protoPreview');
-  if (elProto) elProto.textContent = `GET ${url}`;
+  if (elProto) elProto.textContent = `GET /cmd?${qs}`;
 
   try {
     await fetch(url, { method: 'GET', cache: 'no-store' });
@@ -1381,77 +1310,26 @@ async function sendCamCommand(patch = {}) {
 }
 
 function selectResolution(code) {
-  const clamped = Math.max(0, Math.min(3, parseInt(code, 10)));
+  const clamped = Math.max(0, Math.min(2, parseInt(code, 10)));
   state.resolution = clamped;
-  renderResolutionGrid(clamped, state.camWide);
-  sendCamCommand({ res: clamped, wide: state.camWide });
-  const label = (state.camWide ? RES_NAMES_WIDE : RES_NAMES)[clamped] || clamped;
-  showToast(`Resolução (/cam): ${label}`, 1800);
-}
-
-function onCamWideChange(checked) {
-  state.camWide = Boolean(checked);
-  renderResolutionGrid(state.resolution, state.camWide);
-  sendCamCommand({ res: state.resolution, wide: state.camWide });
-  const label = (state.camWide ? RES_NAMES_WIDE : RES_NAMES)[state.resolution] || state.resolution;
-  showToast(`Formato: ${label}`, 1800);
+  renderResolutionGrid(clamped);
+  sendCamCommand({ res: clamped });
+  showToast(`Resolução: ${RES_NAMES[clamped] || clamped}`, 1600);
 }
 
 function onCamQualChange() {
-  const val = Math.max(10, Math.min(40, parseInt(document.getElementById('camQual').value, 10)));
+  const val = Math.max(10, Math.min(35, parseInt(document.getElementById('camQual').value, 10)));
   state.camQual = val;
   updateLabels();
   sendCamCommand({ qual: val });
 }
 
-function onCamBriChange() {
-  const val = Math.max(-3, Math.min(3, parseInt(document.getElementById('camBri').value, 10)));
-  state.camBri = val;
-  updateLabels();
-  sendCamCommand({ bri: val });
-}
-
-function onCamAeChange() {
-  const val = Math.max(-5, Math.min(5, parseInt(document.getElementById('camAe').value, 10)));
-  state.camAe = val;
-  updateLabels();
-  sendCamCommand({ ae: val });
-}
-
-function onCamGainChange() {
-  const val = Math.max(0, Math.min(5, parseInt(document.getElementById('camGain').value, 10)));
-  state.camGain = val;
-  updateLabels();
-  sendCamCommand({ gain: val });
-}
-
-function setCamGainPreset(gainVal) {
-  const el = document.getElementById('camGain');
-  if (el) el.value = String(gainVal);
-  onCamGainChange();
-}
-
-function onCamSatChange() {
-  const val = Math.max(-2, Math.min(2, parseInt(document.getElementById('camSat').value, 10)));
-  state.camSat = val;
-  updateLabels();
-  sendCamCommand({ sat: val });
-}
-
-function onCamDenoiseChange() {
-  const val = Math.max(0, Math.min(8, parseInt(document.getElementById('camDenoise').value, 10)));
-  state.camDenoise = val;
-  updateLabels();
-  sendCamCommand({ denoise: val });
-}
-
 function setServoSmooth(mode) {
-  const val = Math.max(0, Math.min(2, parseInt(mode, 10)));
+  const val = Math.max(0, Math.min(1, parseInt(mode, 10)));
   state.servoSmooth = val;
   renderSegmented('#servoSmoothSeg', 'val', String(val));
   sendCamCommand({ smooth: val });
-  const names = ['Rápida', 'Equilibrada', 'Cinemática'];
-  showToast(`Suavidade MCPWM: ${names[val] || val}`, 1600);
+  showToast(`Suavidade MCPWM: ${val === 0 ? 'Direto' : 'Suave'}`, 1600);
 }
 
 function setServoIdle(ms) {
@@ -1461,40 +1339,18 @@ function setServoIdle(ms) {
   const hwInfo = document.getElementById('metaTransportInfo');
   if (hwInfo) hwInfo.textContent = formatTransportMeta();
   sendCamCommand({ idle: val });
-  showToast(val === 0 ? 'Servos: Torque sempre firme' : `Auto-Detach: ${Math.round(val / 1000)}s`, 1600);
-}
-
-function onCamNightChange() {
-  const val = Boolean(document.getElementById('camNight').checked);
-  state.camNight = val;
-  sendCamCommand({ night: val });
+  showToast(val === 0 ? 'Servos: Torque sempre firme' : `Auto-Detach: ${(val / 1000).toFixed(val % 1000 ? 1 : 0)}s`, 1600);
 }
 
 function resetCamDefaults() {
-  state.camQual = 12;
-  state.camBri = 0;
-  state.camAe = 0;
-  state.camSat = -1;
-  state.camGain = 2;
-  state.camDenoise = 4;
-  state.camNight = false;
+  state.resolution = 2;
+  state.camQual = 14;
   const elQual = document.getElementById('camQual');
-  const elBri = document.getElementById('camBri');
-  const elAe = document.getElementById('camAe');
-  const elSat = document.getElementById('camSat');
-  const elGain = document.getElementById('camGain');
-  const elDn = document.getElementById('camDenoise');
-  const elNight = document.getElementById('camNight');
-  if (elQual) elQual.value = '12';
-  if (elBri) elBri.value = '0';
-  if (elAe) elAe.value = '0';
-  if (elSat) elSat.value = '-1';
-  if (elGain) elGain.value = '2';
-  if (elDn) elDn.value = '4';
-  if (elNight) elNight.checked = false;
+  if (elQual) elQual.value = '14';
+  renderResolutionGrid(2);
   updateLabels();
-  sendCamCommand({ qual: 12, bri: 0, ae: 0, sat: -1, gain: 2, denoise: 4, night: false });
-  showToast('Sensor OV3660 restaurado (qual=12, dn=4, 8x, bri=0, ae=0, sat=-1)', 2000);
+  sendCamCommand({ res: 2, qual: 14 });
+  showToast('Câmera restaurada: VGA 640×480 · qual=14', 1800);
 }
 
 function renderSegmented(selector, attr, activeValue) {
@@ -1503,18 +1359,13 @@ function renderSegmented(selector, attr, activeValue) {
   });
 }
 
-function renderResolutionGrid(activeCode, isWide = state.camWide) {
-  const subs = isWide ? RES_SUBS_WIDE : RES_SUBS_4X3;
+function renderResolutionGrid(activeCode) {
   document.querySelectorAll('#resGrid .res-btn, #gameResGrid .res-btn').forEach((btn) => {
     const code = parseInt(btn.dataset.res, 10);
     btn.classList.toggle('active', code === activeCode);
     const span = btn.querySelector('span');
-    if (span && subs[code]) span.textContent = subs[code];
+    if (span && RES_SUBS[code]) span.textContent = RES_SUBS[code];
   });
-  const elWide = document.getElementById('camWide');
-  const elGameWide = document.getElementById('gameCamWide');
-  if (elWide) elWide.checked = Boolean(isWide);
-  if (elGameWide) elGameWide.checked = Boolean(isWide);
 }
 
 async function sendConfig(extra = {}) {
@@ -1937,13 +1788,17 @@ function applyStatus(s) {
       if (elProto) elProto.textContent = s.hw_last_payload;
     }
 
+    if (typeof s.hw_transport === 'string' && s.hw_transport) {
+      state.hwTransport = s.hw_transport;
+    }
+
     const hwInfo = document.getElementById('metaTransportInfo');
     const manualBadge = document.getElementById('manualStatusBadge');
     if (hwInfo) {
       hwInfo.textContent = formatTransportMeta();
     }
     if (manualBadge) {
-      manualBadge.textContent = `${state.hwMoveIntervalMs} ms HTTP · MCPWM 1µs`;
+      manualBadge.textContent = `${state.hwTransport} · ${state.hwMoveIntervalMs} ms · MCPWM 1µs`;
     }
 
     if (sf.lastRttMs === null && typeof s.hw_rtt_ms === 'number') {
@@ -2017,17 +1872,10 @@ function applyStatus(s) {
       state.autoAim = Boolean(s.auto_aim);
       state.aimMode = s.aim_mode || 'center';
       state.rotation = s.rotation ?? 90;
-      state.resolution = Math.max(0, Math.min(3, s.resolution ?? 2));
-      state.camWide = s.cam_wide !== undefined ? Boolean(s.cam_wide) : true;
-      state.camQual = typeof s.cam_qual === 'number' ? s.cam_qual : 12;
-      state.camBri = typeof s.cam_bri === 'number' ? s.cam_bri : 0;
-      state.camAe = typeof s.cam_ae === 'number' ? s.cam_ae : 0;
-      state.camSat = typeof s.cam_sat === 'number' ? s.cam_sat : -1;
-      state.camGain = typeof s.cam_gain === 'number' ? s.cam_gain : 2;
-      state.camDenoise = typeof s.cam_denoise === 'number' ? s.cam_denoise : 4;
-      state.camNight = s.cam_night !== undefined ? Boolean(s.cam_night) : false;
+      state.resolution = Math.max(0, Math.min(2, s.resolution ?? 2));
+      state.camQual = typeof s.cam_qual === 'number' ? s.cam_qual : 14;
       state.servoSmooth = typeof s.servo_smooth === 'number' ? s.servo_smooth : 1;
-      state.servoIdle = typeof s.servo_idle === 'number' ? s.servo_idle : 3000;
+      state.servoIdle = typeof s.servo_idle === 'number' ? s.servo_idle : 1500;
       state.autoFireLaser = s.auto_fire_laser !== undefined ? Boolean(s.auto_fire_laser) : true;
       state.autoFireLed = s.auto_fire_led !== undefined ? Boolean(s.auto_fire_led) : false;
       state.invertX = Boolean(s.invert_x);
@@ -2074,19 +1922,7 @@ function applyStatus(s) {
       document.getElementById('invX').checked = state.invertX;
       document.getElementById('invY').checked = state.invertY;
       const elCamQual = document.getElementById('camQual');
-      const elCamBri = document.getElementById('camBri');
-      const elCamAe = document.getElementById('camAe');
-      const elCamSat = document.getElementById('camSat');
-      const elCamGain = document.getElementById('camGain');
-      const elCamDn = document.getElementById('camDenoise');
-      const elCamNight = document.getElementById('camNight');
       if (elCamQual) elCamQual.value = state.camQual;
-      if (elCamBri) elCamBri.value = state.camBri;
-      if (elCamAe) elCamAe.value = state.camAe;
-      if (elCamSat) elCamSat.value = state.camSat;
-      if (elCamGain) elCamGain.value = state.camGain;
-      if (elCamDn) elCamDn.value = state.camDenoise;
-      if (elCamNight) elCamNight.checked = state.camNight;
       renderSegmented('#servoSmoothSeg', 'val', String(state.servoSmooth));
       renderSegmented('#servoIdleSeg', 'val', String(state.servoIdle));
       document.getElementById('mouseSens').value = state.mouseSensitivity;
@@ -2101,7 +1937,7 @@ function applyStatus(s) {
       renderSegmented('#aimModeSeg', 'val', state.aimMode);
       renderSegmented('#gameAimModeSeg', 'val', state.aimMode);
       renderSegmented('#rotationSeg', 'rot', String(state.rotation));
-      renderResolutionGrid(state.resolution, state.camWide);
+      renderResolutionGrid(state.resolution);
       renderModeButtons();
       updateLabels();
       syncDrawerInputs();
@@ -2118,62 +1954,18 @@ function applyStatus(s) {
       state.manualX = s.servo_x;
       state.manualY = s.servo_y;
       if (performance.now() - state.lastCamSentAt > 1200) {
-        let resModeDirty = false;
         if (typeof s.resolution === 'number') {
-          const nextRes = Math.max(0, Math.min(3, s.resolution));
+          const nextRes = Math.max(0, Math.min(2, s.resolution));
           if (nextRes !== state.resolution) {
             state.resolution = nextRes;
-            resModeDirty = true;
+            renderResolutionGrid(state.resolution);
           }
         }
-        if (s.cam_wide !== undefined && Boolean(s.cam_wide) !== state.camWide) {
-          state.camWide = Boolean(s.cam_wide);
-          resModeDirty = true;
-        }
-        if (resModeDirty) {
-          renderResolutionGrid(state.resolution, state.camWide);
-        }
-        let camLabelDirty = false;
         if (typeof s.cam_qual === 'number' && s.cam_qual !== state.camQual) {
           state.camQual = s.cam_qual;
           const el = document.getElementById('camQual');
           if (el) el.value = state.camQual;
-          camLabelDirty = true;
-        }
-        if (typeof s.cam_bri === 'number' && s.cam_bri !== state.camBri) {
-          state.camBri = s.cam_bri;
-          const el = document.getElementById('camBri');
-          if (el) el.value = state.camBri;
-          camLabelDirty = true;
-        }
-        if (typeof s.cam_ae === 'number' && s.cam_ae !== state.camAe) {
-          state.camAe = s.cam_ae;
-          const el = document.getElementById('camAe');
-          if (el) el.value = state.camAe;
-          camLabelDirty = true;
-        }
-        if (typeof s.cam_sat === 'number' && s.cam_sat !== state.camSat) {
-          state.camSat = s.cam_sat;
-          const el = document.getElementById('camSat');
-          if (el) el.value = state.camSat;
-          camLabelDirty = true;
-        }
-        if (typeof s.cam_gain === 'number' && s.cam_gain !== state.camGain) {
-          state.camGain = s.cam_gain;
-          const el = document.getElementById('camGain');
-          if (el) el.value = state.camGain;
-          camLabelDirty = true;
-        }
-        if (typeof s.cam_denoise === 'number' && s.cam_denoise !== state.camDenoise) {
-          state.camDenoise = s.cam_denoise;
-          const el = document.getElementById('camDenoise');
-          if (el) el.value = state.camDenoise;
-          camLabelDirty = true;
-        }
-        if (s.cam_night !== undefined && Boolean(s.cam_night) !== state.camNight) {
-          state.camNight = Boolean(s.cam_night);
-          const el = document.getElementById('camNight');
-          if (el) el.checked = state.camNight;
+          updateLabels();
         }
         if (typeof s.servo_smooth === 'number' && s.servo_smooth !== state.servoSmooth) {
           state.servoSmooth = s.servo_smooth;
@@ -2183,7 +1975,6 @@ function applyStatus(s) {
           state.servoIdle = s.servo_idle;
           renderSegmented('#servoIdleSeg', 'val', String(state.servoIdle));
         }
-        if (camLabelDirty) updateLabels();
       }
       if (!recentlyControlled && (performance.now() - state.lastConfigSentAt > 1200)) {
         if (state.autoAim !== Boolean(s.auto_aim)) {

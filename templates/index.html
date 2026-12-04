@@ -345,20 +345,9 @@
                 <div class="drawer-section">
                   <label class="drawer-label">Resolução da Câmera</label>
                   <div class="res-grid" id="gameResGrid">
-                    <button type="button" class="res-btn" data-res="0" onclick="selectResolution(0)"><strong>QVGA</strong><span>320×176 · 16:9</span></button>
-                    <button type="button" class="res-btn" data-res="1" onclick="selectResolution(1)"><strong>CIF</strong><span>400×224 · 16:9</span></button>
-                    <button type="button" class="res-btn active" data-res="2" onclick="selectResolution(2)"><strong>VGA</strong><span>640×352 · 16:9</span></button>
-                    <button type="button" class="res-btn" data-res="3" onclick="selectResolution(3)"><strong>SVGA</strong><span>800×448 · 16:9</span></button>
-                  </div>
-                  <div class="toggle-row" style="margin-top: 8px;">
-                    <div>
-                      <div class="row-title">Widescreen 16:9</div>
-                      <div class="row-sub">Horizontal em 90°</div>
-                    </div>
-                    <label class="switch">
-                      <input type="checkbox" id="gameCamWide" checked onchange="onCamWideChange(this.checked)">
-                      <span class="slider"></span>
-                    </label>
+                    <button type="button" class="res-btn" data-res="0" onclick="selectResolution(0)"><strong>QVGA</strong><span>320×240</span></button>
+                    <button type="button" class="res-btn" data-res="1" onclick="selectResolution(1)"><strong>CIF</strong><span>400×296</span></button>
+                    <button type="button" class="res-btn active" data-res="2" onclick="selectResolution(2)"><strong>VGA</strong><span>640×480</span></button>
                   </div>
                 </div>
               </div>
@@ -919,114 +908,32 @@
         <div id="tabHardware" class="tab-panel">
           <div class="panel-card">
             <div class="card-header">
-              <h2>Resolução da Câmera</h2>
-              <span class="chip-meta">GET /cam · res=0..3 + wide</span>
+              <h2>Câmera ESP32-CAM (OV3660)</h2>
+              <span class="chip-meta">GET /cmd · 22.5 FPS</span>
             </div>
 
             <div class="res-grid" id="resGrid">
               <button type="button" class="res-btn" data-res="0" onclick="selectResolution(0)">
-                <strong>QVGA</strong><span>320×176 · 16:9</span>
+                <strong>QVGA</strong><span>320×240</span>
               </button>
               <button type="button" class="res-btn" data-res="1" onclick="selectResolution(1)">
-                <strong>CIF</strong><span>400×224 · 16:9</span>
+                <strong>CIF</strong><span>400×296</span>
               </button>
               <button type="button" class="res-btn active" data-res="2" onclick="selectResolution(2)">
-                <strong>VGA</strong><span>640×352 · 16:9</span>
-              </button>
-              <button type="button" class="res-btn" data-res="3" onclick="selectResolution(3)">
-                <strong>SVGA</strong><span>800×448 · 16:9</span>
+                <strong>VGA</strong><span>640×480</span>
               </button>
             </div>
 
-            <div class="toggle-row">
-              <div>
-                <div class="row-title">Modo Widescreen 16:9 (wide=1)</div>
-                <div class="row-sub">Recorte 9:16 direto no OV3660 para ficar horizontal (16:9) após girar 90°</div>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="camWide" checked onchange="onCamWideChange(this.checked)">
-                <span class="slider"></span>
-              </label>
-            </div>
-
-            <p class="card-hint">Ativo em todas as 4 resoluções (QVGA 320×176, CIF 400×224, VGA 640×352, SVGA 800×448). Enviado via GET /cam?res=0..3&amp;wide=0|1.</p>
-          </div>
-
-          <div class="panel-card">
-            <div class="card-header">
-              <h2>Ajustes de Imagem (OV3660)</h2>
-              <span class="chip-meta">GET /cam</span>
-            </div>
-
             <div class="slider-field">
               <div class="field-top">
-                <label for="camQual">Qualidade JPEG (qual · menor = mais nítido)</label>
-                <span class="mono-val" id="camQualVal">12</span>
+                <label for="camQual">Qualidade JPEG (menor = mais nítido)</label>
+                <span class="mono-val" id="camQualVal">14</span>
               </div>
-              <input type="range" id="camQual" min="10" max="40" step="1" value="12" oninput="updateLabels()" onchange="onCamQualChange()">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-top">
-                <label for="camDenoise">Denoise ISP OV3660 (denoise · reduz granulação)</label>
-                <span class="mono-val" id="camDenoiseVal">4</span>
-              </div>
-              <input type="range" id="camDenoise" min="0" max="8" step="1" value="4" oninput="updateLabels()" onchange="onCamDenoiseChange()">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-top">
-                <label for="camBri">Brilho (bri)</label>
-                <span class="mono-val" id="camBriVal">0</span>
-              </div>
-              <input type="range" id="camBri" min="-3" max="3" step="1" value="0" oninput="updateLabels()" onchange="onCamBriChange()">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-top">
-                <label for="camAe">Exposição Auto (ae)</label>
-                <span class="mono-val" id="camAeVal">0</span>
-              </div>
-              <input type="range" id="camAe" min="-5" max="5" step="1" value="0" oninput="updateLabels()" onchange="onCamAeChange()">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-top">
-                <label for="camSat">Saturação (sat)</label>
-                <span class="mono-val" id="camSatVal">-1</span>
-              </div>
-              <input type="range" id="camSat" min="-2" max="2" step="1" value="-1" oninput="updateLabels()" onchange="onCamSatChange()">
-            </div>
-
-            <div class="slider-field">
-              <div class="field-top">
-                <label for="camGain">Ganho Máximo OV3660 (gain)</label>
-                <span class="mono-val" id="camGainVal">8x</span>
-              </div>
-              <input type="range" id="camGain" min="0" max="5" step="1" value="2" oninput="updateLabels()" onchange="onCamGainChange()">
-              <div class="preset-chips cols-6" id="camGainPresets">
-                <button type="button" class="preset-chip" data-gain="0" onclick="setCamGainPreset(0)">2x</button>
-                <button type="button" class="preset-chip" data-gain="1" onclick="setCamGainPreset(1)">4x</button>
-                <button type="button" class="preset-chip active" data-gain="2" onclick="setCamGainPreset(2)">8x</button>
-                <button type="button" class="preset-chip" data-gain="3" onclick="setCamGainPreset(3)">16x</button>
-                <button type="button" class="preset-chip" data-gain="4" onclick="setCamGainPreset(4)">32x</button>
-                <button type="button" class="preset-chip" data-gain="5" onclick="setCamGainPreset(5)">64x</button>
-              </div>
-            </div>
-
-            <div class="toggle-row">
-              <div>
-                <div class="row-title">Modo Noturno (night / aec2)</div>
-                <div class="row-sub">Desligado = mantém FPS máximo; ligado = longa exposição no escuro</div>
-              </div>
-              <label class="switch">
-                <input type="checkbox" id="camNight" onchange="onCamNightChange()">
-                <span class="slider"></span>
-              </label>
+              <input type="range" id="camQual" min="10" max="35" step="1" value="14" oninput="updateLabels()" onchange="onCamQualChange()">
             </div>
 
             <button type="button" id="btnCamReset" class="cam-reset-btn" onclick="resetCamDefaults()">
-              Restaurar Padrão Limpo OV3660 (qual=12 · dn=4 · 8x · bri=0 · ae=0 · sat=-1)
+              Restaurar Padrão (VGA 640×480 · qual=14)
             </button>
           </div>
 
@@ -1071,15 +978,14 @@
           <div class="panel-card">
             <div class="card-header">
               <h2>Servos MCPWM &amp; Link ESP32</h2>
-              <span class="chip-meta">1 µs · 50 Hz</span>
+              <span class="chip-meta">WS 50 Hz · 1 µs</span>
             </div>
 
             <div class="field-block">
               <label>Suavidade no ESP32 (interpolação 50 Hz)</label>
-              <div class="segmented-3" id="servoSmoothSeg">
-                <button type="button" data-val="0" class="seg-btn" onclick="setServoSmooth(0)">Rápida</button>
-                <button type="button" data-val="1" class="seg-btn active" onclick="setServoSmooth(1)">Equilibrada</button>
-                <button type="button" data-val="2" class="seg-btn" onclick="setServoSmooth(2)">Cinemática</button>
+              <div class="segmented-2" id="servoSmoothSeg">
+                <button type="button" data-val="0" class="seg-btn" onclick="setServoSmooth(0)">Direto</button>
+                <button type="button" data-val="1" class="seg-btn active" onclick="setServoSmooth(1)">Suave</button>
               </div>
             </div>
 
@@ -1087,20 +993,20 @@
               <label>Auto-Detach PWM (corte sem glitch em TEZ)</label>
               <div class="segmented-3" id="servoIdleSeg">
                 <button type="button" data-val="0" class="seg-btn" onclick="setServoIdle(0)">Sempre Firme</button>
-                <button type="button" data-val="1000" class="seg-btn" onclick="setServoIdle(1000)">1 s</button>
-                <button type="button" data-val="3000" class="seg-btn active" onclick="setServoIdle(3000)">3 s</button>
+                <button type="button" data-val="1500" class="seg-btn active" onclick="setServoIdle(1500)">1.5 s</button>
+                <button type="button" data-val="3000" class="seg-btn" onclick="setServoIdle(3000)">3 s</button>
               </div>
             </div>
 
             <div class="proto-box">
-              <code id="protoPreview">GET /servo?xu=1450&amp;yu=1450&amp;laser=0&amp;led=0</code>
+              <code id="protoPreview">WS /ws 1450,1450,0,0</code>
             </div>
             <div class="proto-meta">
               <span>ESP32: <strong id="metaTurretUrl">—</strong></span>
-              <span>Link: <strong id="metaTransportInfo">HTTP keep-alive · 20 ms · MCPWM 1µs · Detach 3s</strong></span>
+              <span>Link: <strong id="metaTransportInfo">WS · 20 ms · MCPWM 1µs · Detach 1.5s</strong></span>
               <span id="metaHwError" class="proto-err"></span>
             </div>
-            <p class="card-hint">GET /servo envia pulsos exatos em microssegundos (xu/yu 500..2400 µs) interpolados a 50 Hz no MCPWM do ESP32. GET /cam ajusta sensor OV3660, suavidade e detach separadamente.</p>
+            <p class="card-hint">Atuadores (xu, yu, led, laser) enviados em tempo real via WebSocket nativo (/ws) com fallback e ajustes via GET /cmd.</p>
           </div>
         </div>
       </aside>

@@ -111,16 +111,13 @@ def servo_control():
 
 @app.route("/cam", methods=["GET", "OPTIONS"])
 def cam_control():
-    """Camera settings route mirroring ESP32-CAM GET /cam on port 80 (OV3660).
+    """Camera & servo settings route forwarded to ESP32-CAM GET /cmd on port 80.
 
-    Accepted optional & combinable query parameters (<= 95 chars):
-      res=0..3     -> Resolution (0=QVGA, 1=CIF default, 2=VGA, 3=SVGA)
-      wide=0|1     -> 16:9 horizontal crop on OV3660 (1=on default, 0=4:3 normal)
-      qual=10..40  -> JPEG quality (lower = sharper, default 16)
-      bri=-3..3    -> Brightness (default 1)
-      ae=-5..5     -> Auto-exposure level (default 1)
-      gain=0..5    -> OV3660 gainceiling (0=2x..5=64x, default 4 = 32x)
-      night=0|1    -> Night mode / aec2 (default 0 for max indoor FPS)
+    Accepted optional & combinable query parameters:
+      res=0..2      -> Resolution (0=QVGA, 1=CIF, 2=VGA default)
+      qual=10..35   -> JPEG quality (lower = sharper, default 14)
+      smooth=0|1    -> Servo smoothing (0=Direto, 1=Suave)
+      idle=0..10000 -> Auto-detach in ms (0=Sempre firme, default 1500)
     """
     if request.method == "OPTIONS":
         return Response("", status=204)
@@ -137,39 +134,11 @@ def cam_control():
         except ValueError:
             return None
 
-    def _parse_bool_int(key: str) -> Optional[bool]:
-        raw = request.args.get(key)
-        if raw is None or raw == "":
-            return None
-        try:
-            return int(raw) != 0
-        except ValueError:
-            return raw.lower() in ("true", "on")
-
-    res = _parse_int("res")
-    wide = _parse_bool_int("wide")
-    qual = _parse_int("qual")
-    bri = _parse_int("bri")
-    ae = _parse_int("ae")
-    sat = _parse_int("sat")
-    gain = _parse_int("gain")
-    denoise = _parse_int("denoise")
-    night = _parse_bool_int("night")
-    smooth = _parse_int("smooth")
-    idle = _parse_int("idle")
-
     engine.apply_cam_command(
-        res=res,
-        wide=wide,
-        qual=qual,
-        bri=bri,
-        ae=ae,
-        sat=sat,
-        gain=gain,
-        denoise=denoise,
-        night=night,
-        smooth=smooth,
-        idle=idle,
+        res=_parse_int("res"),
+        qual=_parse_int("qual"),
+        smooth=_parse_int("smooth"),
+        idle=_parse_int("idle"),
         force=True,
     )
     resp = Response("OK", status=200, mimetype="text/plain")
@@ -265,14 +234,7 @@ def api_action():
     elif action == "set_cam":
         engine.apply_cam_command(
             res=int(data["res"]) if data.get("res") is not None else None,
-            wide=bool(data["wide"]) if data.get("wide") is not None else None,
             qual=int(data["qual"]) if data.get("qual") is not None else None,
-            bri=int(data["bri"]) if data.get("bri") is not None else None,
-            ae=int(data["ae"]) if data.get("ae") is not None else None,
-            sat=int(data["sat"]) if data.get("sat") is not None else None,
-            gain=int(data["gain"]) if data.get("gain") is not None else None,
-            denoise=int(data["denoise"]) if data.get("denoise") is not None else None,
-            night=bool(data["night"]) if data.get("night") is not None else None,
             smooth=int(data["smooth"]) if data.get("smooth") is not None else None,
             idle=int(data["idle"]) if data.get("idle") is not None else None,
             force=True,
@@ -325,8 +287,8 @@ def main() -> None:
 
     engine.start()
     print(
-        f"[AutoAIM] Stream: {args.stream_url} | Controle HTTP: {args.turret_url}/servo | "
-        f"Câmera: {args.turret_url}/cam"
+        f"[AutoAIM] Stream: {args.stream_url} | Controle WS: {args.turret_url}/ws | "
+        f"CMD/Fallback: {args.turret_url}/cmd"
     )
     print(f"[AutoAIM] Dashboard Web disponível em http://localhost:{args.port}/")
 
